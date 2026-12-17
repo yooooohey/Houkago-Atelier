@@ -4,7 +4,7 @@ WORKDIR /app
 
 # Install dependencies (including devDependencies needed for vite build and tsx runtime)
 COPY package.json ./
-RUN npm install
+RUN npm install --legacy-peer-deps
 
 # Copy application source and build frontend bundle
 COPY . .
