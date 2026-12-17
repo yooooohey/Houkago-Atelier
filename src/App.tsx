@@ -60,7 +60,7 @@ const STORAGE_VERSION_KEY = 'atelier_app_version';
 const STORAGE_MEMBER_KEY = 'atelier_selected_member';
 const STORAGE_SNAPSHOT_CACHE_KEY = 'atelier_snapshot_cache_v2';
 const STORAGE_DRIVE_CACHE_KEY = 'atelier_drive_cache_v2';
-const APP_ICON_SRC = '/assets/aistudio/__________2026-09-07_18.12.26_1e5a53de.png';
+const APP_ICON_SRC = `${import.meta.env.BASE_URL}assets/aistudio/__________2026-09-07_18.12.26_1e5a53de.png`;
 
 function normalizeStaffIdCompare(value?: string): string {
   const s = String(value || '').trim().toUpperCase();

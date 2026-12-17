@@ -43,7 +43,7 @@ export function buildGasSourceCode(config: {
  * 2. 「デプロイを管理」→鉛筆アイコン→「新バージョン」で再デプロイしてください。
  */
 
-const GAS_BACKEND_VERSION = 16;
+const GAS_BACKEND_VERSION = 21;
 
 /**
  * 権限承認用（コード更新後に1回だけエディタから実行してください）
@@ -1645,6 +1645,10 @@ function handleAppAction_(action, data) {
       return jsonOut_(apiDriveUpdateTags_(data));
     case 'driveGetFile':
       return jsonOut_(apiDriveGetFile_(data));
+    case 'previewFreee':
+      return jsonOut_(apiPreviewFreeeDeposits_());
+    case 'importFreee':
+      return jsonOut_(apiImportFreeeDeposits_(data));
     case 'syncFreee':
       return jsonOut_(syncFreeeDepositsHourly());
     default:
@@ -3887,125 +3891,807 @@ function onInitialFormSubmit(e) {
 }
 
 /**
- * 3. 1時間毎: みずほ銀行入金データをfreeeから取り込み、会員名簿・チケット残高を更新
+ * 3. 1時間毎: みずほ銀行入金データをfreeeから取り込み、入金一覧を更新
+ *    - OAuth2 リフレッシュトークン自動更新対応（ローテーションされた新リフレッシュトークンも自動保存）
+ *    - 半角カタカナ・小文字カナ・濁点差異・過去紐づけ履歴による高精度マッチング
+ *    - 会員未特定でも「会員未紐づけ」として取り込み、アプリ側から後から会員紐づけ可能
+ *
+ * 【GASスクリプトプロパティ設定項目】
+ *   FREEE_CLIENT_ID      : freeeアプリのClient ID（必須）
+ *   FREEE_CLIENT_SECRET  : freeeアプリのClient Secret（必須）
+ *   FREEE_AUTH_CODE      : 初回セットアップ用の認可コード（exchangeFreeeAuthCode 実行後に自動削除）
+ *   FREEE_REDIRECT_URI   : コールバックURL（任意・未設定時は urn:ietf:wg:oauth:2.0:oob）
+ *   FREEE_REFRESH_TOKEN  : freeeのRefresh Token（自動取得・更新ごとに自動上書き）
+ *   FREEE_COMPANY_ID     : freeeの事業所ID（APIから自動取得して保存）
+ *   FREEE_ACCESS_TOKEN   : アクセストークン（自動取得・自動保存）
+ *   FREEE_LOOKBACK_DAYS  : 取得対象日数（任意・デフォルト30日）
+ *
+ * 【初回トークン取得手順（GASエディタから1回だけ実行）】
+ *   1. スクリプトプロパティに FREEE_CLIENT_ID / FREEE_CLIENT_SECRET / FREEE_AUTH_CODE を保存
+ *      （コールバックURLが urn:ietf:wg:oauth:2.0:oob 以外の場合は FREEE_REDIRECT_URI も設定）
+ *   2. GASエディタ上部の関数一覧から「exchangeFreeeAuthCode」を選択して「実行」をクリック
+ *   3. FREEE_ACCESS_TOKEN / FREEE_REFRESH_TOKEN / FREEE_COMPANY_ID が自動保存され、
+ *      使用済みの FREEE_AUTH_CODE は自動削除されます。
  */
-function syncFreeeDepositsHourly() {
+function exchangeFreeeAuthCode() {
   var props = PropertiesService.getScriptProperties();
-  var token = props.getProperty('FREEE_ACCESS_TOKEN');
-  var companyId = props.getProperty('FREEE_COMPANY_ID');
-  if (!token || !companyId) {
-    writeLog('GAS', 'freee連携', 'スキップ', 'FREEE_ACCESS_TOKEN または FREEE_COMPANY_ID が未設定です');
-    return { ok: false, message: 'freee credentials not configured' };
+  var clientId = String(props.getProperty('FREEE_CLIENT_ID') || '').trim();
+  var clientSecret = String(props.getProperty('FREEE_CLIENT_SECRET') || '').trim();
+  var authCode = String(props.getProperty('FREEE_AUTH_CODE') || '').trim();
+  var redirectUri = String(props.getProperty('FREEE_REDIRECT_URI') || '').trim() || 'urn:ietf:wg:oauth:2.0:oob';
+
+  var missing = [];
+  if (!clientId) missing.push('FREEE_CLIENT_ID');
+  if (!clientSecret) missing.push('FREEE_CLIENT_SECRET');
+  if (!authCode) missing.push('FREEE_AUTH_CODE');
+  if (missing.length > 0) {
+    var missingMsg = 'スクリプトプロパティが未設定です: ' + missing.join(', ');
+    Logger.log('[freee初期設定エラー] ' + missingMsg);
+    writeLog('GAS', 'freee連携', '初期トークン取得エラー', missingMsg);
+    throw new Error(missingMsg);
   }
 
-  var since = Utilities.formatDate(new Date(Date.now() - 1000 * 60 * 60 * 48), 'Asia/Tokyo', 'yyyy-MM-dd');
-  var url =
-    'https://api.freee.co.jp/api/1/wallet_txns?company_id=' +
-    encodeURIComponent(companyId) +
-    '&entry_side=income&start_date=' +
-    since +
-    '&limit=100';
-
-  var res = UrlFetchApp.fetch(url, {
-    method: 'get',
-    headers: { Authorization: 'Bearer ' + token },
+  var res = UrlFetchApp.fetch('https://accounts.secure.freee.co.jp/public_api/token', {
+    method: 'post',
+    contentType: 'application/x-www-form-urlencoded',
+    payload: {
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      client_secret: clientSecret,
+      code: authCode,
+      redirect_uri: redirectUri,
+    },
     muteHttpExceptions: true,
   });
 
-  if (res.getResponseCode() !== 200) {
-    writeLog('GAS', 'freee連携', 'エラー', 'HTTP ' + res.getResponseCode());
-    return { ok: false, status: res.getResponseCode() };
+  var code = res.getResponseCode();
+  var text = res.getContentText() || '';
+  if (code !== 200) {
+    var errMsg = 'HTTP ' + code;
+    try {
+      var errObj = JSON.parse(text);
+      if (errObj && (errObj.error_description || errObj.error)) {
+        errMsg += ' (' + (errObj.error_description || errObj.error) + ')';
+      }
+    } catch (e) {}
+    var hint =
+      '認可コードの有効期限切れ（10分以内）・再利用、または FREEE_REDIRECT_URI (' +
+      redirectUri +
+      ') がfreeeアプリのコールバックURLと一致しているか確認してください。';
+    Logger.log('[freee初期設定エラー] ' + errMsg + ' / ' + hint);
+    writeLog('GAS', 'freee連携', '初期トークン取得エラー', errMsg);
+    throw new Error('freee認可コード交換に失敗しました: ' + errMsg + ' ' + hint);
   }
 
-  var body = JSON.parse(res.getContentText());
-  var txns = body.wallet_txns || [];
+  var data = JSON.parse(text);
+  if (!data || !data.access_token) {
+    var invalidMsg = 'freeeからaccess_tokenが返却されませんでした。';
+    Logger.log('[freee初期設定エラー] ' + invalidMsg);
+    writeLog('GAS', 'freee連携', '初期トークン取得エラー', invalidMsg);
+    throw new Error(invalidMsg);
+  }
+
+  props.setProperty('FREEE_ACCESS_TOKEN', String(data.access_token));
+  var hasRefreshToken = Boolean(data.refresh_token);
+  if (data.refresh_token) {
+    props.setProperty('FREEE_REFRESH_TOKEN', String(data.refresh_token));
+  }
+  var expiresInSec = Number(data.expires_in) || 21600;
+  var expiresAt = Date.now() + expiresInSec * 1000;
+  props.setProperty('FREEE_ACCESS_TOKEN_EXPIRES_AT', String(expiresAt));
+  // 認可コードは1回限りのため使用後に自動削除
+  props.deleteProperty('FREEE_AUTH_CODE');
+
+  // 既存の FREEE_COMPANY_ID が誤っている（事業所番号など）ケースを防ぐため、必ず API から検証・自動更新する
+  var comp = resolveFreeeCompanyId_(props, true);
+  var companyId = comp.ok ? String(comp.companyId) : '';
+  var expiresLabel = Utilities.formatDate(new Date(expiresAt), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+
+  Logger.log('=== freee 初期トークン取得完了 ===');
+  Logger.log('FREEE_ACCESS_TOKEN: 保存完了（有効期限: ' + expiresLabel + ' JST）');
+  Logger.log('FREEE_REFRESH_TOKEN: ' + (hasRefreshToken ? '保存完了（以降の同期で自動更新されます）' : '未返却'));
+  if (comp.ok) {
+    var compLabel = companyId + (comp.companyName ? '（' + comp.companyName + '）' : '');
+    if (comp.replaced && comp.previousCompanyId) {
+      Logger.log(
+        'FREEE_COMPANY_ID: ' +
+          compLabel +
+          ' に自動修正しました（旧設定値 ' +
+          comp.previousCompanyId +
+          ' はアクセス不可でした）',
+      );
+    } else {
+      Logger.log('FREEE_COMPANY_ID: ' + compLabel + '（保存完了）');
+    }
+    if (comp.companies && comp.companies.length > 1) {
+      Logger.log(
+        'アクセス可能な事業所一覧: ' +
+          comp.companies
+            .map(function (c) {
+              return c.id + ':' + (c.display_name || '');
+            })
+            .join(' / '),
+      );
+    }
+  } else {
+    Logger.log('FREEE_COMPANY_ID: 自動取得に失敗しました（' + (comp.message || 'unknown error') + '）');
+  }
+  Logger.log('FREEE_AUTH_CODE: 使用済みのため自動削除しました');
+
+  var logDetail =
+    'トークン保存完了' +
+    (hasRefreshToken ? '（リフレッシュトークン取得済）' : '') +
+    (comp.ok ? ' / 事業所ID: ' + companyId : ' / 事業所ID取得失敗: ' + (comp.message || ''));
+  writeLog('GAS', 'freee連携', '初期トークン取得完了', logDetail);
+
+  return {
+    ok: true,
+    companyId: companyId,
+    companyName: comp.companyName || '',
+    hasRefreshToken: hasRefreshToken,
+    expiresAt: expiresAt,
+    companyResolved: Boolean(comp.ok),
+  };
+}
+
+function refreshFreeeAccessToken_(props) {
+  var clientId = String(props.getProperty('FREEE_CLIENT_ID') || '').trim();
+  var clientSecret = String(props.getProperty('FREEE_CLIENT_SECRET') || '').trim();
+  var refreshToken = String(props.getProperty('FREEE_REFRESH_TOKEN') || '').trim();
+  if (!clientId || !clientSecret || !refreshToken) {
+    return {
+      ok: false,
+      message: 'refresh credentials not configured',
+    };
+  }
+
+  var res = UrlFetchApp.fetch('https://accounts.secure.freee.co.jp/public_api/token', {
+    method: 'post',
+    contentType: 'application/x-www-form-urlencoded',
+    payload: {
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+    },
+    muteHttpExceptions: true,
+  });
+
+  var code = res.getResponseCode();
+  var text = res.getContentText() || '';
+  if (code !== 200) {
+    var errMsg = 'HTTP ' + code;
+    try {
+      var errObj = JSON.parse(text);
+      if (errObj && (errObj.error_description || errObj.error)) {
+        errMsg += ' (' + (errObj.error_description || errObj.error) + ')';
+      }
+    } catch (e) {}
+    writeLog('GAS', 'freee連携', 'トークン更新エラー', errMsg);
+    return { ok: false, status: code, message: 'freee token refresh failed: ' + errMsg };
+  }
+
+  var data = JSON.parse(text);
+  if (!data || !data.access_token) {
+    return { ok: false, status: 500, message: 'freee token response missing access_token' };
+  }
+
+  props.setProperty('FREEE_ACCESS_TOKEN', String(data.access_token));
+  if (data.refresh_token) {
+    // freeeはリフレッシュごとに新しいrefresh_tokenを発行するため必ず上書き保存
+    props.setProperty('FREEE_REFRESH_TOKEN', String(data.refresh_token));
+  }
+  var expiresInSec = Number(data.expires_in) || 21600;
+  props.setProperty('FREEE_ACCESS_TOKEN_EXPIRES_AT', String(Date.now() + expiresInSec * 1000));
+  writeLog('GAS', 'freee連携', 'トークン自動更新', 'freeeアクセストークンを自動更新しました');
+  return { ok: true, token: String(data.access_token), refreshed: true };
+}
+
+function getFreeeAccessToken_(props, forceRefresh) {
+  var hasRefreshCreds = Boolean(
+    String(props.getProperty('FREEE_CLIENT_ID') || '').trim() &&
+      String(props.getProperty('FREEE_CLIENT_SECRET') || '').trim() &&
+      String(props.getProperty('FREEE_REFRESH_TOKEN') || '').trim(),
+  );
+  var token = String(props.getProperty('FREEE_ACCESS_TOKEN') || '').trim();
+  var expiresAt = Number(props.getProperty('FREEE_ACCESS_TOKEN_EXPIRES_AT') || 0);
+  var isExpiredOrNear = expiresAt > 0 && Date.now() >= expiresAt - 5 * 60 * 1000;
+
+  if (!forceRefresh && token && !isExpiredOrNear) {
+    return { ok: true, token: token, refreshed: false, hasRefreshCreds: hasRefreshCreds };
+  }
+  if (hasRefreshCreds) {
+    var refreshed = refreshFreeeAccessToken_(props);
+    if (refreshed.ok) {
+      return { ok: true, token: refreshed.token, refreshed: true, hasRefreshCreds: true };
+    }
+    return refreshed;
+  }
+  if (token) {
+    return { ok: true, token: token, refreshed: false, hasRefreshCreds: false };
+  }
+  return { ok: false, message: 'freee credentials not configured' };
+}
+
+function fetchFreeeJsonWithAutoRefresh_(props, url) {
+  var tok = getFreeeAccessToken_(props, false);
+  if (!tok.ok) return tok;
+  var tokenRefreshed = Boolean(tok.refreshed);
+
+  var res = UrlFetchApp.fetch(url, {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + tok.token },
+    muteHttpExceptions: true,
+  });
+  var code = res.getResponseCode();
+  var text = res.getContentText() || '';
+
+  // 401 Unauthorized の場合でも「事業所にアクセスする権限がありません」はトークン期限切れではないため無駄にリフレッシュしない
+  var isCompanyPermissionError =
+    code === 401 && (text.indexOf('この事業所にアクセスする権限がありません') >= 0 || text.indexOf('company_id') >= 0);
+
+  if (code === 401 && !isCompanyPermissionError && tok.hasRefreshCreds && !tokenRefreshed) {
+    var retok = getFreeeAccessToken_(props, true);
+    if (!retok.ok) return retok;
+    tokenRefreshed = true;
+    res = UrlFetchApp.fetch(url, {
+      method: 'get',
+      headers: { Authorization: 'Bearer ' + retok.token },
+      muteHttpExceptions: true,
+    });
+    code = res.getResponseCode();
+    text = res.getContentText() || '';
+  }
+
+  if (code !== 200) {
+    var errMsg = 'HTTP ' + code;
+    try {
+      var errObj = JSON.parse(text);
+      if (errObj && errObj.errors && errObj.errors.length > 0 && errObj.errors[0].messages) {
+        errMsg += ' (' + errObj.errors[0].messages.join(', ') + ')';
+      } else if (errObj && errObj.message) {
+        errMsg += ' (' + errObj.message + ')';
+      }
+    } catch (e) {}
+    return { ok: false, status: code, message: errMsg, tokenRefreshed: tokenRefreshed };
+  }
+
+  return {
+    ok: true,
+    data: JSON.parse(text),
+    tokenRefreshed: tokenRefreshed,
+  };
+}
+
+function resolveFreeeCompanyId_(props, forceRefresh) {
+  var existing = String(props.getProperty('FREEE_COMPANY_ID') || '').trim();
+  if (existing && !forceRefresh) {
+    return { ok: true, companyId: existing, tokenRefreshed: false };
+  }
+
+  var res = fetchFreeeJsonWithAutoRefresh_(props, 'https://api.freee.co.jp/api/1/companies');
+  if (!res.ok) return res;
+  var companies = (res.data && res.data.companies) || [];
+  if (!companies.length || !companies[0].id) {
+    return { ok: false, message: 'freee company_id not found' };
+  }
+
+  var matched = null;
+  if (existing) {
+    for (var i = 0; i < companies.length; i++) {
+      if (String(companies[i].id) === existing) {
+        matched = companies[i];
+        break;
+      }
+    }
+  }
+  var chosen = matched || companies[0];
+  var companyId = String(chosen.id);
+  var replaced = Boolean(existing && !matched);
+  props.setProperty('FREEE_COMPANY_ID', companyId);
+
+  return {
+    ok: true,
+    companyId: companyId,
+    companyName: String(chosen.display_name || ''),
+    companies: companies,
+    replaced: replaced,
+    previousCompanyId: existing,
+    tokenRefreshed: Boolean(res.tokenRefreshed),
+  };
+}
+
+function fetchFreeeWalletTxns_(props) {
+  var comp = resolveFreeeCompanyId_(props, false);
+  if (!comp.ok) {
+    writeLog(
+      'GAS',
+      'freee連携',
+      comp.message === 'freee credentials not configured' ? 'スキップ' : 'エラー',
+      comp.message || 'freee認証情報が未設定です',
+    );
+    return { ok: false, status: comp.status, message: comp.message || 'freee credentials not configured' };
+  }
+
+  var lookbackDays = Number(props.getProperty('FREEE_LOOKBACK_DAYS') || 30);
+  if (!isFinite(lookbackDays) || lookbackDays < 1 || lookbackDays > 180) {
+    lookbackDays = 30;
+  }
+  var since = Utilities.formatDate(
+    new Date(Date.now() - 1000 * 60 * 60 * 24 * lookbackDays),
+    'Asia/Tokyo',
+    'yyyy-MM-dd',
+  );
+  var companyId = comp.companyId;
+  var buildWalletTxnsUrl_ = function (cid) {
+    return (
+      'https://api.freee.co.jp/api/1/wallet_txns?company_id=' +
+      encodeURIComponent(cid) +
+      '&entry_side=income&start_date=' +
+      since +
+      '&limit=100'
+    );
+  };
+
+  var apiRes = fetchFreeeJsonWithAutoRefresh_(props, buildWalletTxnsUrl_(companyId));
+  var tokenRefreshed = Boolean(comp.tokenRefreshed || apiRes.tokenRefreshed);
+
+  // 既存の FREEE_COMPANY_ID が誤っている（10桁の事業所番号など）場合、/api/1/companies から自動再取得して1回リトライ
+  if (
+    !apiRes.ok &&
+    (apiRes.status === 401 || apiRes.status === 403) &&
+    String(apiRes.message || '').indexOf('事業所') >= 0
+  ) {
+    var refreshedComp = resolveFreeeCompanyId_(props, true);
+    if (refreshedComp.tokenRefreshed) tokenRefreshed = true;
+    if (refreshedComp.ok && refreshedComp.companyId && refreshedComp.companyId !== companyId) {
+      writeLog(
+        'GAS',
+        'freee連携',
+        '事業所ID自動修正',
+        'FREEE_COMPANY_ID を ' + companyId + ' → ' + refreshedComp.companyId + ' に修正して再取得しました',
+      );
+      companyId = refreshedComp.companyId;
+      apiRes = fetchFreeeJsonWithAutoRefresh_(props, buildWalletTxnsUrl_(companyId));
+      if (apiRes.tokenRefreshed) tokenRefreshed = true;
+    }
+  }
+
+  if (!apiRes.ok) {
+    var finalErrMsg = apiRes.message || 'HTTP ' + apiRes.status;
+    if (apiRes.status === 401 || apiRes.status === 403) {
+      finalErrMsg += ' [company_id=' + companyId + ']';
+    }
+    writeLog('GAS', 'freee連携', 'エラー', finalErrMsg);
+    return {
+      ok: false,
+      status: apiRes.status,
+      message: finalErrMsg,
+      tokenRefreshed: tokenRefreshed,
+    };
+  }
+
+  return {
+    ok: true,
+    txns: (apiRes.data && apiRes.data.wallet_txns) || [],
+    lookbackDays: lookbackDays,
+    tokenRefreshed: tokenRefreshed,
+  };
+}
+
+/**
+ * freee 同期・一覧表示の対象外とする入金を判定
+ *   1. 「ﾆｼｶﾜ ﾖｳﾍｲ」（半角/全角カナ・ひらがな・スペース有無を吸収）
+ *   2. 「ATM」から始まる入金（全角ＡＴＭ・大文字小文字・先頭スペースを吸収）
+ */
+function isExcludedFreeeDeposit_(rawDesc) {
+  var s = String(rawDesc || '').trim();
+  if (!s) return false;
+  var half = toHalfWidthKatakana_(s).trim();
+  var upper = half
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, function (ch) {
+      return String.fromCharCode(ch.charCodeAt(0) - 0xfee0);
+    })
+    .toUpperCase();
+  if (upper.indexOf('ATM') === 0) {
+    return true;
+  }
+  var compact = half.replace(/[\\s　]+/g, '');
+  if (compact.indexOf('ﾆｼｶﾜﾖｳﾍｲ') >= 0) {
+    return true;
+  }
+  return false;
+}
+
+function apiPreviewFreeeDeposits_() {
+  var props = PropertiesService.getScriptProperties();
+  var fetched = fetchFreeeWalletTxns_(props);
+  if (!fetched.ok) return fetched;
+
+  var txns = fetched.txns || [];
   var ss = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
   var profileSheet = resolveMemberSheet_(ss);
   var paymentSheet = resolvePaymentSheet_(ss);
-  var ticketSheet = resolveTicketSheet_(ss);
 
   var profiles = readDisplayRows_(profileSheet);
-  var existingPayments = readDisplayRows_(paymentSheet);
-  var payHMap = buildHeaderIndexMap_(existingPayments[0] || HEADERS.PAYMENT);
-  var memoColIdx = payHMap['メモ'] !== undefined ? payHMap['メモ'] : 7;
-  var processedMemo = {};
-  existingPayments.forEach(function (r) {
-    processedMemo[String(r[memoColIdx] || r[5] || '')] = true;
+  var existingPaymentRows = readDisplayRows_(paymentSheet);
+  var existingPayments = parsePaymentRows_(existingPaymentRows);
+
+  var processedIds = {};
+  var processedMemos = [];
+  existingPayments.forEach(function (p) {
+    if (p.recordId) processedIds[String(p.recordId)] = true;
+    if (p.memo) processedMemos.push(String(p.memo));
   });
 
-  var imported = 0;
+  var items = [];
+  var newCount = 0;
+  var alreadyImportedCount = 0;
+
   txns.forEach(function (tx) {
-    var txnKey = 'freee:' + tx.id;
-    var alreadyDone = Object.keys(processedMemo).some(function (m) {
-      return m.indexOf(txnKey) >= 0;
-    });
-    if (alreadyDone) return;
-
-    var desc = String(tx.description || '');
-    var matchedMember = findMemberByPayerName_(profiles, desc);
-    if (!matchedMember) return;
-
+    var txId = String(tx.id || '').trim();
+    if (!txId) return;
+    var desc = String(tx.description || '').trim();
+    if (isExcludedFreeeDeposit_(desc)) return;
+    var recordId = 'PAY-' + txId;
+    var txnKey = 'freee:' + txId;
+    var alreadyImported =
+      Boolean(processedIds[recordId]) ||
+      processedMemos.some(function (m) {
+        return m.indexOf(txnKey) >= 0;
+      });
+    var matchedMember = findMemberByPayerName_(profiles, existingPayments, desc);
     var amount = Number(tx.amount || 0);
     var txDate = String(tx.date || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'));
 
+    if (alreadyImported) {
+      alreadyImportedCount++;
+    } else {
+      newCount++;
+    }
+
+    items.push({
+      txId: txId,
+      recordId: recordId,
+      date: txDate,
+      amount: amount,
+      description: desc,
+      payerName: toHalfWidthKatakana_(desc),
+      matchedMemberNo: matchedMember ? String(matchedMember.memberNo || '') : '',
+      matchedMemberName: matchedMember ? String(matchedMember.childName || '') : '',
+      alreadyImported: alreadyImported,
+    });
+  });
+
+  items.sort(function (a, b) {
+    var dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dCmp !== 0) return dCmp;
+    return String(b.txId || '').localeCompare(String(a.txId || ''));
+  });
+
+  return {
+    ok: true,
+    items: items,
+    totalFetched: items.length,
+    newCount: newCount,
+    alreadyImportedCount: alreadyImportedCount,
+    lookbackDays: fetched.lookbackDays,
+    tokenRefreshed: Boolean(fetched.tokenRefreshed),
+  };
+}
+
+function apiImportFreeeDeposits_(data) {
+  var selected = (data && data.items) || [];
+  if (!Array.isArray(selected) || selected.length === 0) {
+    return { ok: false, message: '取り込む明細が選択されていません' };
+  }
+  var actor = String((data && data.actor) || 'アプリ').trim() || 'アプリ';
+
+  var ss = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+  var paymentSheet = resolvePaymentSheet_(ss);
+  var existingPaymentRows = readDisplayRows_(paymentSheet);
+  var existingPayments = parsePaymentRows_(existingPaymentRows);
+
+  var processedIds = {};
+  var processedMemos = [];
+  existingPayments.forEach(function (p) {
+    if (p.recordId) processedIds[String(p.recordId)] = true;
+    if (p.memo) processedMemos.push(String(p.memo));
+  });
+
+  var imported = 0;
+  var matchedCount = 0;
+  var unmatchedCount = 0;
+  var skippedCount = 0;
+
+  selected.forEach(function (item) {
+    var txId = String((item && item.txId) || '').trim();
+    if (!txId) return;
+    var recordId = 'PAY-' + txId;
+    var txnKey = 'freee:' + txId;
+    var alreadyDone =
+      Boolean(processedIds[recordId]) ||
+      processedMemos.some(function (m) {
+        return m.indexOf(txnKey) >= 0;
+      });
+    if (alreadyDone) {
+      skippedCount++;
+      return;
+    }
+
+    var rawPayer = String((item && item.payerName) || '').trim();
+    if (isExcludedFreeeDeposit_(rawPayer)) {
+      skippedCount++;
+      return;
+    }
+
+    var rawMemberNo = String((item && item.memberNo) || '').trim();
+    var memberNoCell = rawMemberNo ? toSheetMemberNoCell_(rawMemberNo) : '';
+    var txDate = String((item && item.date) || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd')).trim();
+    var amount = Number((item && item.amount) || 0);
+    var payerName = toHalfWidthKatakana_(rawPayer);
+    var memoText = rawMemberNo
+      ? 'freee選択取込 ' + txnKey
+      : 'freee選択取込（会員未紐づけ） ' + txnKey;
+
     paymentSheet.appendRow([
-      'PAY-' + tx.id,
-      toSheetMemberNoCell_(matchedMember.memberNo),
+      recordId,
+      memberNoCell,
+      txDate,
+      '入金',
+      '銀行振込',
+      payerName,
+      amount,
+      memoText,
+      'FALSE',
+    ]);
+
+    processedIds[recordId] = true;
+    processedMemos.push(memoText);
+    imported++;
+    if (rawMemberNo) {
+      matchedCount++;
+    } else {
+      unmatchedCount++;
+    }
+  });
+
+  writeLog(
+    actor,
+    'freee連携',
+    '選択入金取込',
+    '新規 ' +
+      imported +
+      '件（会員紐づけ ' +
+      matchedCount +
+      '件 / 会員未紐づけ ' +
+      unmatchedCount +
+      '件' +
+      (skippedCount > 0 ? ' / 重複スキップ ' + skippedCount + '件' : '') +
+      '）',
+  );
+
+  return {
+    ok: true,
+    imported: imported,
+    matchedCount: matchedCount,
+    unmatchedCount: unmatchedCount,
+    skippedCount: skippedCount,
+  };
+}
+
+function syncFreeeDepositsHourly() {
+  var props = PropertiesService.getScriptProperties();
+  var fetched = fetchFreeeWalletTxns_(props);
+  if (!fetched.ok) return fetched;
+
+  var txns = fetched.txns || [];
+  var tokenRefreshed = Boolean(fetched.tokenRefreshed);
+  var ss = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+  var profileSheet = resolveMemberSheet_(ss);
+  var paymentSheet = resolvePaymentSheet_(ss);
+
+  var profiles = readDisplayRows_(profileSheet);
+  var existingPaymentRows = readDisplayRows_(paymentSheet);
+  var existingPayments = parsePaymentRows_(existingPaymentRows);
+
+  var processedIds = {};
+  var processedMemos = [];
+  existingPayments.forEach(function (p) {
+    if (p.recordId) processedIds[String(p.recordId)] = true;
+    if (p.memo) processedMemos.push(String(p.memo));
+  });
+
+  var imported = 0;
+  var matchedCount = 0;
+  var unmatchedCount = 0;
+  var skippedCount = 0;
+
+  txns.forEach(function (tx) {
+    var recordId = 'PAY-' + tx.id;
+    var txnKey = 'freee:' + tx.id;
+    var alreadyDone =
+      Boolean(processedIds[recordId]) ||
+      processedMemos.some(function (m) {
+        return m.indexOf(txnKey) >= 0;
+      });
+    if (alreadyDone) {
+      skippedCount++;
+      return;
+    }
+
+    var desc = String(tx.description || '').trim();
+    if (isExcludedFreeeDeposit_(desc)) {
+      skippedCount++;
+      return;
+    }
+    var matchedMember = findMemberByPayerName_(profiles, existingPayments, desc);
+    var amount = Number(tx.amount || 0);
+    var txDate = String(tx.date || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'));
+    var memberNoCell = matchedMember ? toSheetMemberNoCell_(matchedMember.memberNo) : '';
+    var memoText = matchedMember
+      ? 'freee自動取込 ' + txnKey
+      : 'freee自動取込（会員未紐づけ） ' + txnKey;
+
+    paymentSheet.appendRow([
+      recordId,
+      memberNoCell,
       txDate,
       '入金',
       '銀行振込',
       toHalfWidthKatakana_(desc),
       amount,
-      'みずほ銀行/freee自動取込 (' + desc + ') ' + txnKey,
+      memoText,
       'FALSE',
     ]);
 
-    var rule = null;
-    for (var i = 0; i < TICKET_PRICE_RULES.length; i++) {
-      if (TICKET_PRICE_RULES[i].amount === amount) {
-        rule = TICKET_PRICE_RULES[i];
+    processedIds[recordId] = true;
+    processedMemos.push(memoText);
+    imported++;
+    if (matchedMember) {
+      matchedCount++;
+    } else {
+      unmatchedCount++;
+    }
+  });
+
+  writeLog(
+    'GAS',
+    'freee連携',
+    '入金同期完了',
+    '新規 ' +
+      imported +
+      '件（自動一致 ' +
+      matchedCount +
+      '件 / 会員未紐づけ ' +
+      unmatchedCount +
+      '件 / 取込済 ' +
+      skippedCount +
+      '件）',
+  );
+  return {
+    ok: true,
+    imported: imported,
+    matchedCount: matchedCount,
+    unmatchedCount: unmatchedCount,
+    skippedCount: skippedCount,
+    totalFetched: txns.length,
+    tokenRefreshed: tokenRefreshed,
+  };
+}
+
+function normalizeKanaForBankMatch_(raw) {
+  var half = toHalfWidthKatakana_(raw || '');
+  if (!half) return '';
+  // 銀行明細に付与されやすい接頭語・記号を除去し、小書き半角カナを大書きへ統一
+  var s = half
+    .replace(/(ﾌﾘｺﾐ|振込|ｲﾝﾀｰﾈｯﾄ|ｺｳｻﾞ|ｶ\\)|\\(ｶ|ﾕ\\)|\\(ﾕ|ﾄﾞ\\)|\\(ﾄﾞ)/g, '')
+    .replace(/[\\s　・･\\.\\-\\(\\)\\[\\]\\/\\\\_,:：]/g, '');
+  var smallMap = {
+    'ｧ': 'ｱ',
+    'ｨ': 'ｲ',
+    'ｩ': 'ｳ',
+    'ｪ': 'ｴ',
+    'ｫ': 'ｵ',
+    'ｯ': 'ﾂ',
+    'ｬ': 'ﾔ',
+    'ｭ': 'ﾕ',
+    'ｮ': 'ﾖ',
+  };
+  var out = '';
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i);
+    out += smallMap[ch] || ch;
+  }
+  return out.toUpperCase();
+}
+
+function stripHalfWidthDakuten_(s) {
+  return String(s || '').replace(/[ﾞﾟｰ]/g, '');
+}
+
+function bankNameMatches_(descNorm, descPlain, targetNorm, targetPlain) {
+  if (!targetNorm || targetNorm.length < 2) return false;
+  if (descNorm.indexOf(targetNorm) >= 0 || targetNorm.indexOf(descNorm) >= 0) {
+    return true;
+  }
+  if (
+    targetPlain &&
+    targetPlain.length >= 2 &&
+    descPlain &&
+    (descPlain.indexOf(targetPlain) >= 0 || targetPlain.indexOf(descPlain) >= 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function findMemberByPayerName_(profiles, existingPayments, description) {
+  var descNorm = normalizeKanaForBankMatch_(description);
+  if (!descNorm) return null;
+  var descPlain = stripHalfWidthDakuten_(descNorm);
+
+  var headers = profiles[0] || [];
+  var activeMembers = [];
+  var memberByNo = {};
+  for (var i = 1; i < profiles.length; i++) {
+    var m = rowToMember_(profiles[i], i - 1, headers);
+    if (!m.memberNo || m.deleted) continue;
+    activeMembers.push(m);
+    memberByNo[m.memberNo] = m;
+  }
+
+  // 優先1: 過去の入金履歴で紐づけ済みの振込名と一致（保護者の別名義振込なども自動学習）
+  if (existingPayments && existingPayments.length > 0) {
+    for (var j = existingPayments.length - 1; j >= 0; j--) {
+      var p = existingPayments[j];
+      if (!p || p.deleted || !p.memberNo || !p.payerName) continue;
+      if (!memberByNo[p.memberNo]) continue;
+      var histNorm = normalizeKanaForBankMatch_(p.payerName);
+      var histPlain = stripHalfWidthDakuten_(histNorm);
+      if (histNorm && (descNorm === histNorm || (descPlain && descPlain === histPlain))) {
+        return { memberNo: p.memberNo, childName: memberByNo[p.memberNo].childName };
+      }
+    }
+  }
+
+  // 優先2: 会員名簿のふりがな・お子さま氏名・保護者氏名との一致（半角カナ・小書きカナ・濁点差吸収）
+  var fullMatches = [];
+  for (var k = 0; k < activeMembers.length; k++) {
+    var mem = activeMembers[k];
+    var candidates = [mem.furigana, mem.childName, mem.guardianName];
+    var hit = false;
+    for (var c = 0; c < candidates.length; c++) {
+      var candNorm = normalizeKanaForBankMatch_(candidates[c]);
+      var candPlain = stripHalfWidthDakuten_(candNorm);
+      if (bankNameMatches_(descNorm, descPlain, candNorm, candPlain)) {
+        hit = true;
         break;
       }
     }
-    if (rule) {
-      var exp = new Date(txDate);
-      exp.setDate(exp.getDate() + rule.validDays);
-      var expStr = Utilities.formatDate(exp, 'Asia/Tokyo', 'yyyy-MM-dd');
-      ticketSheet.appendRow([
-        'TKT-' + tx.id,
-        toSheetMemberNoCell_(matchedMember.memberNo),
-        rule.type,
-        expStr,
-        rule.count,
-        '',
-        rule.amount,
-        'freee自動発行 (' + txnKey + ')',
-        'FALSE',
-      ]);
-    }
-    imported++;
-  });
-
-  writeLog('GAS', 'freee連携', '入金同期完了', imported + ' 件の入金・チケット残高を更新しました');
-  return { ok: true, imported: imported };
-}
-
-function findMemberByPayerName_(profiles, description) {
-  var normalized = description.replace(/[\\s　]/g, '').toUpperCase();
-  var headers = profiles[0] || [];
-  for (var i = 1; i < profiles.length; i++) {
-    var m = rowToMember_(profiles[i], i - 1, headers);
-    var childName = (m.childName || '').replace(/[\\s　]/g, '');
-    var furigana = (m.furigana || '').replace(/[\\s　]/g, '');
-    var guardianName = (m.guardianName || '').replace(/[\\s　]/g, '');
-    if (
-      (childName && normalized.indexOf(childName.toUpperCase()) >= 0) ||
-      (furigana && normalized.indexOf(furigana.toUpperCase()) >= 0) ||
-      (guardianName && normalized.indexOf(guardianName.toUpperCase()) >= 0)
-    ) {
-      return { memberNo: m.memberNo, childName: m.childName };
+    if (hit) {
+      fullMatches.push(mem);
     }
   }
+  if (fullMatches.length === 1) {
+    return { memberNo: fullMatches[0].memberNo, childName: fullMatches[0].childName };
+  }
+
+  // 優先3: 姓ふりがな（2文字以上）での一意一致（同じ姓の別家族がいない場合のみ）
+  var surnameMatches = [];
+  for (var sIdx = 0; sIdx < activeMembers.length; sIdx++) {
+    var sm = activeMembers[sIdx];
+    var lastKana = sm.furiganaLast || (sm.furigana ? String(sm.furigana).split(/[\\s　]+/)[0] : '');
+    var lastNorm = normalizeKanaForBankMatch_(lastKana);
+    var lastPlain = stripHalfWidthDakuten_(lastNorm);
+    if (lastNorm.length >= 2 && (descNorm.indexOf(lastNorm) >= 0 || (lastPlain.length >= 2 && descPlain.indexOf(lastPlain) >= 0))) {
+      surnameMatches.push(sm);
+    }
+  }
+  if (surnameMatches.length === 1) {
+    return { memberNo: surnameMatches[0].memberNo, childName: surnameMatches[0].childName };
+  }
+
   return null;
 }
 

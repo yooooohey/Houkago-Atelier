@@ -236,6 +236,7 @@ function setDeviceCookie(res: Response, token: string): void {
     'Set-Cookie',
     `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${60 * 60 * 24 * 365}; HttpOnly; Secure; SameSite=None; Partitioned`,
   );
+  res.setHeader('X-Atelier-Session', token);
 }
 
 function clearDeviceCookie(res: Response): void {
@@ -243,6 +244,64 @@ function clearDeviceCookie(res: Response): void {
     'Set-Cookie',
     `${DEVICE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
   );
+  res.setHeader('X-Atelier-Session', 'clear');
+}
+
+function extractDeviceToken(req: Request): string | undefined {
+  const fromCookie = req.cookies?.[DEVICE_COOKIE_NAME];
+  if (typeof fromCookie === 'string' && fromCookie.trim()) return fromCookie.trim();
+  const fromHeader = req.header('X-Atelier-Session');
+  if (typeof fromHeader === 'string' && fromHeader.trim() && fromHeader.trim() !== 'clear') {
+    return fromHeader.trim();
+  }
+  return undefined;
+}
+
+function getAllowedCorsOrigins(): Set<string> {
+  const origins = new Set<string>([
+    'https://asovivart.or.jp',
+    'https://www.asovivart.or.jp',
+  ]);
+  const envAllowed = String(process.env.ALLOWED_ORIGINS || '').trim();
+  if (envAllowed) {
+    for (const entry of envAllowed.split(',')) {
+      const cleaned = entry.trim().replace(/\/+$/, '');
+      if (cleaned) origins.add(cleaned);
+    }
+  }
+  const appUrl = String(process.env.APP_URL || '').trim();
+  if (appUrl) {
+    try {
+      origins.add(new URL(appUrl).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+  return origins;
+}
+
+function applyApiCors(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.header('Origin');
+  if (origin) {
+    const allowed = getAllowedCorsOrigins();
+    if (allowed.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, X-Atelier-Session',
+      );
+      res.setHeader('Access-Control-Expose-Headers', 'X-Atelier-Session');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
 }
 
 function requireCsrfHeader(req: Request, res: Response, next: NextFunction): void {
@@ -257,7 +316,7 @@ function requireCsrfHeader(req: Request, res: Response, next: NextFunction): voi
 }
 
 function requireDeviceAuth(req: Request, res: Response, next: NextFunction): void {
-  const token = req.cookies?.[DEVICE_COOKIE_NAME];
+  const token = extractDeviceToken(req);
   const verified = verifyDeviceToken(token);
   if (!verified) {
     res.status(401).json({error: '端末認証が必要です'});
@@ -1554,7 +1613,8 @@ async function startServer() {
   app.use(cookieParser());
   app.use(express.json({limit: '25mb'}));
 
-  // Apply CSRF header check on mutating API calls
+  // Apply CORS (for external static hosting such as Sakura Server) & CSRF header check on API calls
+  app.use('/api', applyApiCors);
   app.use('/api', requireCsrfHeader);
 
   function normalizeStaffIdCompare(a?: string, b?: string): boolean {
@@ -1723,7 +1783,7 @@ async function startServer() {
   });
 
   app.get('/api/device-auth/status', (req: Request, res: Response) => {
-    const token = req.cookies?.[DEVICE_COOKIE_NAME];
+    const token = extractDeviceToken(req);
     const verified = verifyDeviceToken(token);
     const hasEnvCredentials = Boolean(process.env.APP_ACCESS_ID && process.env.APP_ACCESS_PASSWORD);
     const serverSyncMode = getServerSyncMode();
@@ -2136,16 +2196,84 @@ async function startServer() {
       return;
     }
     const action = String(req.body?.action || 'syncFreee');
+    if (!['syncFreee', 'previewFreee', 'importFreee'].includes(action)) {
+      res.status(400).json({error: '不正なアクションです'});
+      return;
+    }
     const secret = (process.env.GAS_API_SECRET || '').trim();
+    const gasPayload: Record<string, unknown> = {action, ...(secret ? {secret} : {})};
+    if (action === 'importFreee') {
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0 || rawItems.length > 200) {
+        res.status(400).json({error: '取り込む明細を1件以上選択してください'});
+        return;
+      }
+      gasPayload.items = rawItems.map((it: Record<string, unknown>) => ({
+        txId: String(it?.txId || '').trim(),
+        date: String(it?.date || '').trim(),
+        amount: Number(it?.amount || 0),
+        payerName: String(it?.payerName || '').trim(),
+        memberNo: String(it?.memberNo || '').trim(),
+      }));
+      gasPayload.actor = String(req.body?.actor || '').trim() || 'アプリ';
+    }
     try {
       const response = await fetch(gasUrl, {
         method: 'POST',
         redirect: 'follow',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({action, ...(secret ? {secret} : {})}),
+        body: JSON.stringify(gasPayload),
       });
       const text = await response.text();
-      res.json({ok: response.ok, result: text.slice(0, 1000)});
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+      const gasOk = response.ok && (parsed ? parsed.ok !== false && !parsed.error : true);
+      const imported = typeof parsed?.imported === 'number' ? parsed.imported : undefined;
+      const matchedCount = typeof parsed?.matchedCount === 'number' ? parsed.matchedCount : undefined;
+      const unmatchedCount =
+        typeof parsed?.unmatchedCount === 'number' ? parsed.unmatchedCount : undefined;
+      const skippedCount = typeof parsed?.skippedCount === 'number' ? parsed.skippedCount : undefined;
+      const totalFetched = typeof parsed?.totalFetched === 'number' ? parsed.totalFetched : undefined;
+      const newCount = typeof parsed?.newCount === 'number' ? parsed.newCount : undefined;
+      const alreadyImportedCount =
+        typeof parsed?.alreadyImportedCount === 'number' ? parsed.alreadyImportedCount : undefined;
+      const lookbackDays = typeof parsed?.lookbackDays === 'number' ? parsed.lookbackDays : undefined;
+      const items = Array.isArray(parsed?.items) ? parsed.items : undefined;
+      const tokenRefreshed = Boolean(parsed?.tokenRefreshed);
+      const status = typeof parsed?.status === 'number' ? parsed.status : undefined;
+      const message =
+        typeof parsed?.message === 'string'
+          ? parsed.message
+          : typeof parsed?.error === 'string'
+            ? parsed.error
+            : undefined;
+      const needsGasUpdate = Boolean(message && message.includes('未対応のアクションです'));
+
+      if (gasOk && (action === 'syncFreee' || action === 'importFreee')) {
+        invalidateWorkspaceCaches({snapshot: true});
+      }
+
+      res.json({
+        ok: gasOk,
+        items,
+        imported,
+        matchedCount,
+        unmatchedCount,
+        skippedCount,
+        totalFetched,
+        newCount,
+        alreadyImportedCount,
+        lookbackDays,
+        tokenRefreshed,
+        status,
+        message,
+        needsGasUpdate,
+        result: text.slice(0, 1000),
+      });
     } catch (err) {
       res.status(502).json({error: 'GAS連携呼び出しに失敗しました', detail: String(err)});
     }

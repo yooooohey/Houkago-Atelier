@@ -4,7 +4,7 @@ import {PWAInstallButton} from './PWAInstallButton';
 import {loginDeviceAuth, setupDeviceAuth} from '../services/apiClient';
 import {APP_NAME, type DeviceAuthStatus} from '../types/atelier';
 
-const APP_ICON_SRC = '/assets/aistudio/__________2026-09-07_18.12.26_1e5a53de.png';
+const APP_ICON_SRC = `${import.meta.env.BASE_URL}assets/aistudio/__________2026-09-07_18.12.26_1e5a53de.png`;
 
 interface AuthGateProps {
   versionLabel: string;

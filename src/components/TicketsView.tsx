@@ -1,10 +1,12 @@
 import React, {useMemo, useState} from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Check,
   Eye,
+  Loader2,
   MessageCircle,
   Minus,
   Pencil,
@@ -14,19 +16,24 @@ import {
   ShoppingCart,
   Ticket,
   Trash2,
+  UserCheck,
   Wallet,
   X,
 } from 'lucide-react';
 import {
   addPaymentRecord,
   addTicketRecord,
+  importFreeeDeposits,
+  previewFreeeDeposits,
   savePaymentRecord,
   saveTicketRecord,
   setRecordDeleted,
-  triggerGasAction,
 } from '../services/apiClient';
 import {
   type ConfirmationRequest,
+  type FreeeDepositCandidate,
+  type FreeeImportSelectionItem,
+  type FreeePreviewResult,
   type MemberProfile,
   type PaymentMethod,
   type PaymentRecord,
@@ -114,8 +121,28 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   const [purchaseTargetMemberNo, setPurchaseTargetMemberNo] = useState<string>('');
   const [purchaseTicketQty, setPurchaseTicketQty] = useState<Record<string, number>>({});
   const [purchaseMemo, setPurchaseMemo] = useState<string>('');
+  const [linkingMemberNo, setLinkingMemberNo] = useState<string>('');
+  const [linkingMemberSaving, setLinkingMemberSaving] = useState<boolean>(false);
+
+  // freee 選択取込モーダル用 state
+  const [freeeModalOpen, setFreeeModalOpen] = useState<boolean>(false);
+  const [freeeLoading, setFreeeLoading] = useState<boolean>(false);
+  const [freeeImporting, setFreeeImporting] = useState<boolean>(false);
+  const [freeeError, setFreeeError] = useState<string | null>(null);
+  const [freeeNeedsGasUpdate, setFreeeNeedsGasUpdate] = useState<boolean>(false);
+  const [freeePreview, setFreeePreview] = useState<FreeePreviewResult | null>(null);
+  const [freeeSelectedIds, setFreeeSelectedIds] = useState<Record<string, boolean>>({});
+  const [freeeMemberOverrides, setFreeeMemberOverrides] = useState<Record<string, string>>({});
+  const [freeeShowImported, setFreeeShowImported] = useState<boolean>(false);
 
   const activeMembers = useMemo(() => members.filter((m) => !m.deleted), [members]);
+  const sortedActiveMembers = useMemo(
+    () =>
+      [...activeMembers].sort((a, b) =>
+        (a.furigana || a.childName || '').localeCompare(b.furigana || b.childName || '', 'ja'),
+      ),
+    [activeMembers],
+  );
 
   const masterList = useMemo(
     () => (ticketMasters.length > 0 ? ticketMasters : DEFAULT_TICKET_MASTERS),
@@ -344,11 +371,48 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
 
   const openPaymentDetail = (p: PaymentRecord) => {
     const linked = ticketsByPaymentId.get(p.recordId) || [];
-    const initialTarget = linked[0]?.memberNo || p.memberNo || activeMembers[0]?.memberNo || '';
+    const initialTarget = linked[0]?.memberNo || p.memberNo || '';
     setViewingPaymentId(p.recordId);
     setPurchaseTargetMemberNo(initialTarget);
     setPurchaseTicketQty(buildLinkedTicketQty(p.recordId, initialTarget));
     setPurchaseMemo('');
+    setLinkingMemberNo(p.memberNo || '');
+  };
+
+  const handleLinkPaymentMember = async (payment: PaymentRecord) => {
+    if (!linkingMemberNo) {
+      onNotify('紐づける会員を選択してください');
+      return;
+    }
+    setLinkingMemberSaving(true);
+    try {
+      const cleanedMemo = String(payment.memo || '')
+        .replace(/（会員未紐づけ）/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      await savePaymentRecord({
+        recordId: payment.recordId,
+        memberNo: linkingMemberNo,
+        date: payment.date,
+        type: payment.type,
+        paymentMethod: payment.paymentMethod || '銀行振込',
+        payerName: payment.payerName || '',
+        amount: payment.amount,
+        memo: cleanedMemo,
+        actor: actorName,
+      });
+      setPurchaseTargetMemberNo(linkingMemberNo);
+      setPurchaseTicketQty(buildLinkedTicketQty(payment.recordId, linkingMemberNo));
+      await onRefresh();
+      const memberLabel = resolveMemberName(linkingMemberNo);
+      onNotify(
+        `${memberLabel}さまに紐づけました（次回以降の同じ振込名も自動で一致します）`,
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '会員の紐づけに失敗しました');
+    } finally {
+      setLinkingMemberSaving(false);
+    }
   };
 
   const viewingPayment = useMemo(
@@ -562,18 +626,128 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
     });
   };
 
+  const formatFreeeErrorMessage = (res: {
+    status?: number;
+    message?: string;
+    needsGasUpdate?: boolean;
+  }): string => {
+    if (res.needsGasUpdate) {
+      return 'GASコードが旧バージョンのため、明細の選択取得に対応していません。';
+    }
+    if (res.message?.includes('not configured')) {
+      return 'freee未設定: GASのスクリプトプロパティに FREEE_CLIENT_ID / FREEE_CLIENT_SECRET / FREEE_REFRESH_TOKEN を設定してください';
+    }
+    if (res.status === 403 || res.message?.includes('事業所') || res.message?.includes('権限')) {
+      return `freee権限エラー: ${res.message || 'HTTP 403'}。FREEE_COMPANY_ID、またはfreeeアプリの権限設定（明細の参照）を確認してください`;
+    }
+    if (res.status === 401 || res.message?.includes('token refresh failed')) {
+      return `freee認証エラー: トークンの更新に失敗しました（${res.message || 'HTTP 401'}）。freeeのリフレッシュトークンを再設定してください`;
+    }
+    return `freee同期エラー: ${res.message || (res.status ? `HTTP ${res.status}` : '設定またはログを確認してください')}`;
+  };
+
+  const isExcludedFreeeDeposit = (raw: string): boolean => {
+    const s = String(raw || '').trim();
+    if (!s) return false;
+    const half = toHalfWidthKatakana(s).trim();
+    const upper = half
+      .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+      .toUpperCase();
+    if (upper.startsWith('ATM')) return true;
+    const compact = half.replace(/[\s　]+/g, '');
+    if (compact.includes('ﾆｼｶﾜﾖｳﾍｲ')) return true;
+    return false;
+  };
+
+  const loadFreeePreview = async () => {
+    setFreeeLoading(true);
+    setFreeeError(null);
+    setFreeeNeedsGasUpdate(false);
+    try {
+      const res = await previewFreeeDeposits();
+      if (!res.ok) {
+        setFreeePreview(null);
+        setFreeeNeedsGasUpdate(Boolean(res.needsGasUpdate));
+        setFreeeError(formatFreeeErrorMessage(res));
+        return;
+      }
+      const rawItems = Array.isArray(res.items) ? res.items : [];
+      const items = rawItems.filter(
+        (it) =>
+          !isExcludedFreeeDeposit(it.description || '') &&
+          !isExcludedFreeeDeposit(it.payerName || ''),
+      );
+      const memberMap: Record<string, string> = {};
+      for (const item of items) {
+        memberMap[item.txId] = item.matchedMemberNo || '';
+      }
+      const alreadyImportedCount = items.filter((it) => it.alreadyImported).length;
+      setFreeePreview({
+        ...res,
+        items,
+        totalFetched: items.length,
+        newCount: items.length - alreadyImportedCount,
+        alreadyImportedCount,
+      });
+      setFreeeMemberOverrides(memberMap);
+      setFreeeSelectedIds({});
+    } catch (err) {
+      setFreeePreview(null);
+      setFreeeError(err instanceof Error ? err.message : 'freee明細の取得に失敗しました');
+    } finally {
+      setFreeeLoading(false);
+    }
+  };
+
   const handleRunFreeeSync = () => {
-    requestConfirm({
-      title: 'freee入金同期を今すぐ実行しますか？',
-      description:
-        'GAS経由でみずほ銀行の入金明細をfreeeから取得し、会員名簿の入金履歴とチケット残高を更新します（通常は1時間おきに自動実行されます）。',
-      confirmLabel: '同期を実行',
-      onConfirm: async () => {
-        const res = await triggerGasAction('syncFreee');
-        await onRefresh();
-        onNotify(res.ok ? 'freee入金同期を完了しました' : '同期レスポンスを確認してください');
-      },
-    });
+    setFreeeModalOpen(true);
+    setFreeeShowImported(false);
+    void loadFreeePreview();
+  };
+
+  const handleImportSelectedFreee = async () => {
+    const items = freeePreview?.items || [];
+    const targets: FreeeImportSelectionItem[] = items
+      .filter((item) => !item.alreadyImported && Boolean(freeeSelectedIds[item.txId]))
+      .map((item) => ({
+        txId: item.txId,
+        date: item.date,
+        amount: item.amount,
+        payerName: item.payerName || item.description,
+        memberNo: freeeMemberOverrides[item.txId] ?? item.matchedMemberNo ?? '',
+      }));
+
+    if (targets.length === 0) {
+      onNotify('取り込む入金データを選択してください');
+      return;
+    }
+
+    setFreeeImporting(true);
+    setFreeeError(null);
+    try {
+      const res = await importFreeeDeposits(targets, actorName);
+      if (!res.ok) {
+        setFreeeNeedsGasUpdate(Boolean(res.needsGasUpdate));
+        setFreeeError(formatFreeeErrorMessage(res));
+        return;
+      }
+      await onRefresh();
+      const imported = typeof res.imported === 'number' ? res.imported : targets.length;
+      const matched = typeof res.matchedCount === 'number' ? res.matchedCount : 0;
+      const unmatched = typeof res.unmatchedCount === 'number' ? res.unmatchedCount : 0;
+      const breakdown =
+        unmatched > 0
+          ? `（会員紐づけ ${matched}件 / 会員未紐づけ ${unmatched}件）`
+          : matched > 0
+            ? `（会員紐づけ ${matched}件）`
+            : '';
+      setFreeeModalOpen(false);
+      onNotify(`freee同期完了: 選択した ${imported}件 を取り込みました${breakdown}`);
+    } catch (err) {
+      setFreeeError(err instanceof Error ? err.message : 'freee入金の取り込みに失敗しました');
+    } finally {
+      setFreeeImporting(false);
+    }
   };
 
   const handleSavePayment = () => {
@@ -1091,6 +1265,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
               <div className="mt-2.5 divide-y divide-[#F7E5EC] dark:divide-[#382B31]">
                 {visiblePayments.map((p) => {
                   const linkedTicketSummaries = summarizeLinkedTickets(p);
+                  const isUnlinked = !p.memberNo;
                   return (
                     <div
                       key={p.recordId}
@@ -1104,14 +1279,24 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                         }
                       }}
                       className={`py-2 px-1.5 -mx-1.5 rounded flex items-center justify-between gap-2 text-sm cursor-pointer transition-colors hover:bg-[#FFF7F9] dark:hover:bg-[#31252B] ${
-                        p.deleted ? 'opacity-65 bg-[#FDF0F1]/50 dark:bg-[#3A2024]/30' : ''
+                        p.deleted
+                          ? 'opacity-65 bg-[#FDF0F1]/50 dark:bg-[#3A2024]/30'
+                          : isUnlinked
+                            ? 'bg-[#FFF9EC]/80 dark:bg-[#2F2519]/50'
+                            : ''
                       }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="font-mono-num text-xs text-[#8C727D] dark:text-[#A48E96] flex items-center gap-1.5 flex-wrap">
-                          <span>
-                            {formatDateMdW(p.date)} · {memberNameMap.get(p.memberNo) || p.memberNo}
-                          </span>
+                          <span>{formatDateMdW(p.date)}</span>
+                          <span>·</span>
+                          {isUnlinked ? (
+                            <span className="font-sans rounded border border-[#EBC683] dark:border-[#7A5D2A] bg-[#FEF3D9] dark:bg-[#3F3118] px-1.5 py-0.5 text-[10px] font-bold text-[#9A630E] dark:text-[#F6CE82]">
+                              会員未紐づけ
+                            </span>
+                          ) : (
+                            <span>{memberNameMap.get(p.memberNo) || p.memberNo}</span>
+                          )}
                           {p.paymentMethod && (
                             <span className="font-sans rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#32262C] px-1.5 py-0.5 text-[10px] font-semibold text-[#6E5660] dark:text-[#CBB6BE]">
                               {p.paymentMethod}
@@ -1477,9 +1662,15 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                         )}
                       </div>
                       <div className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
-                        {paymentMember
-                          ? `${paymentMember.childName}（${paymentMember.memberNo}）`
-                          : viewingPayment.memberNo || '会員未設定'}
+                        {paymentMember ? (
+                          `${paymentMember.childName}（${paymentMember.memberNo}）`
+                        ) : viewingPayment.memberNo ? (
+                          viewingPayment.memberNo
+                        ) : (
+                          <span className="inline-flex items-center rounded border border-[#EBC683] dark:border-[#7A5D2A] bg-[#FEF3D9] dark:bg-[#3F3118] px-2 py-0.5 text-xs font-bold text-[#9A630E] dark:text-[#F6CE82]">
+                            会員未紐づけ（下から紐づけ可能）
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div
@@ -1509,6 +1700,42 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Member Linking Box for Unmatched freee Deposits */}
+                {!viewingPayment.memberNo && !viewingPayment.deleted && (
+                  <div className="rounded-md border border-[#EBC683] dark:border-[#7A5D2A] bg-[#FFFBEB] dark:bg-[#302616] p-3 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#9A630E] dark:text-[#F6CE82]">
+                      <UserCheck className="w-4 h-4 shrink-0" />
+                      <span>この入金を会員に紐づける</span>
+                    </div>
+                    <p className="text-[11px] text-[#7A5A22] dark:text-[#E2C896] leading-relaxed">
+                      振込名（{viewingPayment.payerName || '未記載'}）から会員を自動特定できませんでした。一度紐づけると、次回以降の同じ振込名も自動で一致するようになります。
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <select
+                        value={linkingMemberNo}
+                        onChange={(e) => setLinkingMemberNo(e.target.value)}
+                        className="flex-1 min-h-[36px] rounded border border-[#E5C17B] dark:border-[#7A5D2A] bg-[#FFFFFF] dark:bg-[#1C1518] px-2.5 text-xs sm:text-sm text-[#3A2930] dark:text-[#F7EDF0]"
+                      >
+                        <option value="">紐づける会員を選択してください</option>
+                        {activeMembers.map((m) => (
+                          <option key={m.memberNo} value={m.memberNo}>
+                            {m.childName}（{m.memberNo}）
+                            {m.guardianName ? ` / 保護者: ${m.guardianName}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!linkingMemberNo || linkingMemberSaving}
+                        onClick={() => void handleLinkPaymentMember(viewingPayment)}
+                        className="min-h-[36px] shrink-0 rounded bg-[#C47F17] hover:bg-[#A66910] dark:bg-[#B87718] dark:hover:bg-[#CA8724] px-3.5 text-xs font-semibold text-white disabled:opacity-45 transition-colors"
+                      >
+                        {linkingMemberSaving ? '紐づけ中...' : 'この会員に紐づける'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Linked Purchased Tickets (with individual Edit button) */}
                 {linkedTicketsAll.length > 0 && (
@@ -2313,6 +2540,331 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                     placeholder="購入方法や備考など"
                     className="mt-1 w-full min-h-[38px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1C1518] px-2.5 text-sm"
                   />
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* freee 入金データ選択取込モーダル */}
+      {freeeModalOpen && (() => {
+        const allItems: FreeeDepositCandidate[] = freeePreview?.items || [];
+        const unimportedItems = allItems.filter((it) => !it.alreadyImported);
+        const importedItems = allItems.filter((it) => it.alreadyImported);
+        const displayedItems = freeeShowImported ? allItems : unimportedItems;
+        const selectedItems = unimportedItems.filter((it) => Boolean(freeeSelectedIds[it.txId]));
+        const selectedCount = selectedItems.length;
+        const selectedTotalAmount = selectedItems.reduce((sum, it) => sum + Number(it.amount || 0), 0);
+        const autoMatchedUnimported = unimportedItems.filter((it) => Boolean(it.matchedMemberNo));
+
+        const toggleFreeeItem = (txId: string) => {
+          setFreeeSelectedIds((prev) => ({...prev, [txId]: !prev[txId]}));
+        };
+
+        const selectAllUnimported = () => {
+          const next: Record<string, boolean> = {};
+          for (const it of unimportedItems) {
+            next[it.txId] = true;
+          }
+          setFreeeSelectedIds(next);
+        };
+
+        const selectMatchedOnly = () => {
+          const next: Record<string, boolean> = {};
+          for (const it of autoMatchedUnimported) {
+            next[it.txId] = true;
+          }
+          setFreeeSelectedIds(next);
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+            data-no-swipe="true"
+            onClick={() => {
+              if (!freeeImporting) setFreeeModalOpen(false);
+            }}
+          >
+            <div
+              className="w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#261D21] overflow-hidden shadow-lg"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Sticky Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] px-3.5 py-2.5 bg-[#FFF0F4] dark:bg-[#2E2228]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Wallet className="w-4 h-4 text-[#D45D79] dark:text-[#F29EB2] shrink-0" />
+                  <h2 className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0] truncate">
+                    freee入金同期（取り込むデータを選択）
+                  </h2>
+                  {freeePreview?.lookbackDays && (
+                    <span className="shrink-0 rounded bg-[#F5DEE5] dark:bg-[#3F2E36] px-1.5 py-0.5 text-[10px] font-medium text-[#7A5462] dark:text-[#DFB9C5]">
+                      直近{freeePreview.lookbackDays}日
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={freeeLoading || freeeImporting}
+                    onClick={() => void loadFreeePreview()}
+                    title="freeeから最新の明細を再取得"
+                    className="min-h-[32px] inline-flex items-center gap-1 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] px-2.5 text-xs font-medium text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34] disabled:opacity-45"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${freeeLoading ? 'animate-spin' : ''}`}
+                    />
+                    再読込
+                  </button>
+                  <button
+                    type="button"
+                    disabled={freeeImporting}
+                    onClick={() => setFreeeModalOpen(false)}
+                    aria-label="閉じる"
+                    className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:text-[#3A2930] dark:hover:text-[#F7EDF0] disabled:opacity-45"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Selection & Filter Toolbar */}
+              {!freeeLoading && !freeeError && freeePreview && (
+                <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A] px-3.5 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="font-semibold text-[#3A2930] dark:text-[#F7EDF0] font-mono-num">
+                      未取込 {unimportedItems.length}件
+                    </span>
+                    <span className="text-[#8E747E] dark:text-[#A48E96] font-mono-num">
+                      / 全 {allItems.length}件
+                    </span>
+                    {importedItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFreeeShowImported((v) => !v)}
+                        className={`ml-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          freeeShowImported
+                            ? 'border-[#D45D79] bg-[#FFF0F4] text-[#B94462] dark:border-[#F29EB2] dark:bg-[#36242C] dark:text-[#F29EB2]'
+                            : 'border-[#E6C2CE] dark:border-[#54404A] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FFF5F8] dark:hover:bg-[#2C2126]'
+                        }`}
+                      >
+                        取込済も表示 ({importedItems.length}件)
+                      </button>
+                    )}
+                  </div>
+                  {unimportedItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {autoMatchedUnimported.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={freeeImporting}
+                          onClick={selectMatchedOnly}
+                          className="rounded border border-[#C9DFD6] dark:border-[#396253] bg-[#F2FAF6] dark:bg-[#1D3029] px-2 py-1 text-[11px] font-medium text-[#2A6F58] dark:text-[#8AD3B8] hover:bg-[#E4F5EC] dark:hover:bg-[#243B33] disabled:opacity-45"
+                        >
+                          自動一致のみ ({autoMatchedUnimported.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={freeeImporting}
+                        onClick={selectAllUnimported}
+                        className="rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#2C2126] px-2 py-1 text-[11px] font-medium text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#382930] disabled:opacity-45"
+                      >
+                        すべて選択
+                      </button>
+                      {selectedCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={freeeImporting}
+                          onClick={() => setFreeeSelectedIds({})}
+                          className="rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#2C2126] px-2 py-1 text-[11px] font-medium text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#382930] disabled:opacity-45"
+                        >
+                          解除
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2">
+                {freeeLoading ? (
+                  <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-[#6E5660] dark:text-[#CBB6BE]">
+                    <Loader2 className="w-5 h-5 animate-spin text-[#D45D79] dark:text-[#F29EB2]" />
+                    <span>freeeの銀行入金明細を取得中...</span>
+                  </div>
+                ) : freeeError ? (
+                  <div className="rounded-md border border-[#F0BFC5] dark:border-[#6E363E] bg-[#FDF0F1] dark:bg-[#3A2024] p-3.5 space-y-1.5">
+                    <div className="flex items-start gap-2 text-xs font-semibold text-[#B93A48] dark:text-[#F2909A]">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{freeeError}</span>
+                    </div>
+                    {freeeNeedsGasUpdate && (
+                      <p className="pl-6 text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
+                        設定画面のGASコードを最新版（v21）に更新して再デプロイしたあと、「再読込」を押してください。
+                      </p>
+                    )}
+                  </div>
+                ) : displayedItems.length === 0 ? (
+                  <div className="py-10 text-center space-y-1.5">
+                    <p className="text-xs font-medium text-[#6E5660] dark:text-[#CBB6BE]">
+                      未取込のfreee入金明細はありません
+                    </p>
+                    {importedItems.length > 0 && !freeeShowImported && (
+                      <p className="text-[11px] text-[#8E747E] dark:text-[#A48E96]">
+                        （取込済 {importedItems.length}件。「取込済も表示」から確認できます）
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  displayedItems.map((item) => {
+                    const isSelected = !item.alreadyImported && Boolean(freeeSelectedIds[item.txId]);
+                    const assignedMemberNo = freeeMemberOverrides[item.txId] ?? item.matchedMemberNo ?? '';
+                    const isAutoMatched =
+                      Boolean(item.matchedMemberNo) && assignedMemberNo === item.matchedMemberNo;
+
+                    return (
+                      <div
+                        key={item.txId}
+                        onClick={() => {
+                          if (!item.alreadyImported && !freeeImporting) {
+                            toggleFreeeItem(item.txId);
+                          }
+                        }}
+                        className={`rounded-md border p-3 transition-colors ${
+                          item.alreadyImported
+                            ? 'border-[#E6D7DC] dark:border-[#3A2E34] bg-[#F7EFF2] dark:bg-[#20191C] opacity-70'
+                            : isSelected
+                              ? 'border-[#D45D79] dark:border-[#E27B96] bg-[#FFF0F4] dark:bg-[#34232B] cursor-pointer'
+                              : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A] hover:border-[#DDA6B8] dark:hover:border-[#634A56] cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={item.alreadyImported ? true : isSelected}
+                            disabled={item.alreadyImported || freeeImporting}
+                            onChange={() => {
+                              if (!item.alreadyImported) toggleFreeeItem(item.txId);
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`${item.date} ${item.payerName || item.description}`}
+                            className="mt-0.5 h-4 w-4 rounded border-[#D8B4C0] text-[#D45D79] focus:ring-[#D45D79] shrink-0"
+                          />
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                <span className="font-mono-num text-xs font-semibold text-[#6E5660] dark:text-[#CBB6BE]">
+                                  {formatDateMdW(item.date)}
+                                </span>
+                                {item.alreadyImported ? (
+                                  <span className="rounded bg-[#E2F2EC] dark:bg-[#213B31] px-1.5 py-0.5 text-[10px] font-semibold text-[#2A6F58] dark:text-[#8AD3B8]">
+                                    取込済
+                                  </span>
+                                ) : isAutoMatched ? (
+                                  <span className="rounded bg-[#E7F5EF] dark:bg-[#203930] px-1.5 py-0.5 text-[10px] font-semibold text-[#2A6F58] dark:text-[#8AD3B8]">
+                                    自動一致
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-[#FDF0E1] dark:bg-[#3A2D1E] px-1.5 py-0.5 text-[10px] font-medium text-[#9A6320] dark:text-[#E8B87A]">
+                                    会員未特定
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-mono-num text-sm font-bold text-[#2A6F58] dark:text-[#7CD1B2] shrink-0">
+                                +¥{Number(item.amount || 0).toLocaleString()}
+                              </span>
+                            </div>
+
+                            <div className="text-xs font-semibold text-[#3A2930] dark:text-[#F7EDF0] break-words">
+                              {item.payerName || item.description || '（摘要なし）'}
+                            </div>
+
+                            {!item.alreadyImported && (
+                              <div
+                                className="flex items-center gap-2 pt-0.5"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <label className="text-[11px] text-[#6E5660] dark:text-[#CBB6BE] shrink-0">
+                                  会員紐づけ:
+                                </label>
+                                <select
+                                  value={assignedMemberNo}
+                                  disabled={freeeImporting}
+                                  onChange={(e) => {
+                                    const nextNo = e.target.value;
+                                    setFreeeMemberOverrides((prev) => ({
+                                      ...prev,
+                                      [item.txId]: nextNo,
+                                    }));
+                                    if (nextNo && !freeeSelectedIds[item.txId]) {
+                                      setFreeeSelectedIds((prev) => ({
+                                        ...prev,
+                                        [item.txId]: true,
+                                      }));
+                                    }
+                                  }}
+                                  className="flex-1 min-w-0 min-h-[30px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#2A2025] px-2 text-xs text-[#3A2930] dark:text-[#F7EDF0]"
+                                >
+                                  <option value="">会員未紐づけ（あとで設定）</option>
+                                  {sortedActiveMembers.map((m) => (
+                                    <option key={m.memberNo} value={m.memberNo}>
+                                      No.{m.memberNo} {m.childName}
+                                      {m.guardianName ? `（${m.guardianName}）` : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Sticky Footer */}
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF0F4] dark:bg-[#2E2228] px-3.5 py-2.5">
+                <div className="text-xs text-[#6E5660] dark:text-[#CBB6BE] font-mono-num">
+                  選択中:{' '}
+                  <span className="font-bold text-[#3A2930] dark:text-[#F7EDF0]">
+                    {selectedCount}件
+                  </span>
+                  {selectedCount > 0 && (
+                    <span className="ml-1.5 text-[#2A6F58] dark:text-[#7CD1B2] font-semibold">
+                      （合計 ¥{selectedTotalAmount.toLocaleString()}）
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={freeeImporting}
+                    onClick={() => setFreeeModalOpen(false)}
+                    className="min-h-[36px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] px-3 text-xs font-medium text-[#6E5660] dark:text-[#CBB6BE] hover:text-[#3A2930] dark:hover:text-[#F7EDF0] disabled:opacity-45"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="button"
+                    disabled={freeeLoading || freeeImporting || selectedCount === 0}
+                    onClick={() => void handleImportSelectedFreee()}
+                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BE4A66] px-3.5 text-xs font-semibold text-white disabled:opacity-45"
+                  >
+                    {freeeImporting ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        取り込み中...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        選択した {selectedCount}件 を取り込む
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
             </div>

@@ -1,0 +1,101 @@
+name: Deploy to Sakura Server (asovivart.or.jp/Houkago-Atelier)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-sakura
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production frontend for /Houkago-Atelier/
+        env:
+          VITE_BASE_PATH: /Houkago-Atelier/
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+          DISABLE_HMR: 'true'
+        run: npm run build
+
+      - name: Generate Apache .htaccess for Sakura Rental Server
+        run: |
+          cat << 'EOF' > dist/.htaccess
+          Options -Indexes
+          RewriteEngine On
+          RewriteBase /Houkago-Atelier/
+
+          # HTTPS へ統一
+          RewriteCond %{HTTPS} off
+          RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+
+          # 実ファイル・実ディレクトリはそのまま配信、それ以外は SPA の index.html へ
+          RewriteCond %{REQUEST_FILENAME} !-f
+          RewriteCond %{REQUEST_FILENAME} !-d
+          RewriteRule . /Houkago-Atelier/index.html [L]
+
+          # PWA の更新反映を確実にするため HTML / Service Worker / Manifest はキャッシュしない
+          <IfModule mod_headers.c>
+            <FilesMatch "^(index\.html|sw\.js|registerSW\.js|manifest\.webmanifest)$">
+              Header set Cache-Control "no-cache, no-store, must-revalidate"
+            </FilesMatch>
+          </IfModule>
+          EOF
+
+      - name: Validate required Sakura SSH secrets
+        env:
+          SAKURA_HOST: ${{ secrets.SAKURA_HOST }}
+          SAKURA_USER: ${{ secrets.SAKURA_USER }}
+          SAKURA_REMOTE_DIR: ${{ secrets.SAKURA_REMOTE_DIR }}
+          SAKURA_SSH_PRIVATE_KEY: ${{ secrets.SAKURA_SSH_PRIVATE_KEY }}
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+        run: |
+          for var in SAKURA_HOST SAKURA_USER SAKURA_REMOTE_DIR SAKURA_SSH_PRIVATE_KEY VITE_API_BASE_URL; do
+            if [ -z "${!var}" ]; then
+              echo "::error::GitHub Secrets に ${var} が設定されていません。"
+              exit 1
+            fi
+          done
+
+      - name: Setup SSH key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SAKURA_SSH_PRIVATE_KEY }}
+
+      - name: Add Sakura host to known_hosts
+        env:
+          SAKURA_HOST: ${{ secrets.SAKURA_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          ssh-keyscan -H "$SAKURA_HOST" >> ~/.ssh/known_hosts
+
+      - name: Deploy dist/ to Sakura Server via rsync over SSH
+        env:
+          SAKURA_HOST: ${{ secrets.SAKURA_HOST }}
+          SAKURA_USER: ${{ secrets.SAKURA_USER }}
+          SAKURA_REMOTE_DIR: ${{ secrets.SAKURA_REMOTE_DIR }}
+        run: |
+          ssh "${SAKURA_USER}@${SAKURA_HOST}" "mkdir -p '${SAKURA_REMOTE_DIR}'"
+          rsync -avz --delete --checksum \
+            dist/ \
+            "${SAKURA_USER}@${SAKURA_HOST}:${SAKURA_REMOTE_DIR}/"

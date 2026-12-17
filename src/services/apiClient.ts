@@ -4,6 +4,9 @@ import type {
   DriveMediaItem,
   FormDuplicateAlert,
   FormPreviewResult,
+  FreeeImportResult,
+  FreeeImportSelectionItem,
+  FreeePreviewResult,
   MemberProfile,
   ScheduleSession,
   SchoolRecord,
@@ -25,6 +28,41 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+const CROSS_ORIGIN_SESSION_KEY = 'atelier_cross_origin_session';
+
+function resolveApiUrl(path: string): string {
+  if (!API_BASE_URL || /^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+function getCrossOriginSessionToken(): string | null {
+  if (!API_BASE_URL || typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(CROSS_ORIGIN_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function syncCrossOriginSessionFromResponse(res: Response): void {
+  if (!API_BASE_URL || typeof window === 'undefined') return;
+  try {
+    const headerVal = res.headers.get('X-Atelier-Session');
+    if (headerVal === 'clear') {
+      window.localStorage.removeItem(CROSS_ORIGIN_SESSION_KEY);
+    } else if (headerVal) {
+      window.localStorage.setItem(CROSS_ORIGIN_SESSION_KEY, headerVal);
+    } else if (res.status === 401) {
+      window.localStorage.removeItem(CROSS_ORIGIN_SESSION_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
 async function requestJson<T>(
   url: string,
   options: {method?: string; body?: unknown; requireGoogle?: boolean} = {},
@@ -32,6 +70,10 @@ async function requestJson<T>(
   const headers: Record<string, string> = {
     'X-Requested-With': 'atelier-client',
   };
+  const crossOriginToken = getCrossOriginSessionToken();
+  if (crossOriginToken) {
+    headers['X-Atelier-Session'] = crossOriginToken;
+  }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -43,12 +85,14 @@ async function requestJson<T>(
     }
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     method: options.method || 'GET',
     credentials: 'include',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
+
+  syncCrossOriginSessionFromResponse(res);
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -95,9 +139,31 @@ export const revealGasCode = (passcode = '') =>
   });
 
 export const triggerGasAction = (action: 'syncFreee') =>
-  requestJson<{ok: boolean; result: string}>('/api/gas/trigger', {
+  requestJson<{
+    ok: boolean;
+    imported?: number;
+    matchedCount?: number;
+    unmatchedCount?: number;
+    totalFetched?: number;
+    tokenRefreshed?: boolean;
+    status?: number;
+    message?: string;
+    result: string;
+  }>('/api/gas/trigger', {
     method: 'POST',
     body: {action},
+  });
+
+export const previewFreeeDeposits = () =>
+  requestJson<FreeePreviewResult>('/api/gas/trigger', {
+    method: 'POST',
+    body: {action: 'previewFreee'},
+  });
+
+export const importFreeeDeposits = (items: FreeeImportSelectionItem[], actor: string) =>
+  requestJson<FreeeImportResult>('/api/gas/trigger', {
+    method: 'POST',
+    body: {action: 'importFreee', items, actor},
   });
 
 // Workspace Data APIs
@@ -463,7 +529,7 @@ export async function fetchDriveFileObjectUrl(
   const existing = mediaInFlight.get(key);
   if (existing) return existing;
 
-  const urlPath = `/api/workspace/drive/file/${encodeURIComponent(fileId)}?size=${size}`;
+  const urlPath = resolveApiUrl(`/api/workspace/drive/file/${encodeURIComponent(fileId)}?size=${size}`);
 
   const promise = (async (): Promise<string | null> => {
     // 1. Check browser Cache API for instant reload display
@@ -488,6 +554,10 @@ export async function fetchDriveFileObjectUrl(
       const headers: Record<string, string> = {
         'X-Requested-With': 'atelier-client',
       };
+      const crossOriginToken = getCrossOriginSessionToken();
+      if (crossOriginToken) {
+        headers['X-Atelier-Session'] = crossOriginToken;
+      }
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
@@ -496,6 +566,7 @@ export async function fetchDriveFileObjectUrl(
           credentials: 'include',
           headers,
         });
+        syncCrossOriginSessionFromResponse(res);
         if (!res.ok) return null;
         if (typeof window !== 'undefined' && 'caches' in window) {
           try {

@@ -273,7 +273,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   const isStaffView = role === 'developer' || role === 'staff';
   const [search, setSearch] = useState('');
   const [familySearch, setFamilySearch] = useState('');
-  const [sortKey, setSortKey] = useState<MemberSortKey>('sortOrder');
+  const [sortKey, setSortKey] = useState<MemberSortKey>('furigana');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [showDeleted, setShowDeleted] = useState(false);
   const [showDeletedSub, setShowDeletedSub] = useState(false);

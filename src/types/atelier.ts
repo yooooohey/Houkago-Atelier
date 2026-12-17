@@ -1,6 +1,6 @@
 export const APP_NAME = 'アトリエさんα';
 // アプリ変更ごとに 0.1 刻みで更新
-export const BASE_VERSION = 0.2;
+export const BASE_VERSION = 0.9;
 export const VERSION_STEP = 0.1;
 
 export type ThemeMode = 'light' | 'dark';
@@ -318,4 +318,48 @@ export interface ConfirmationRequest {
   confirmLabel: string;
   destructive?: boolean;
   onConfirm: () => Promise<void> | void;
+}
+
+export interface FreeeDepositCandidate {
+  txId: string;
+  recordId: string;
+  date: string;
+  amount: number;
+  description: string;
+  payerName: string;
+  matchedMemberNo: string;
+  matchedMemberName: string;
+  alreadyImported: boolean;
+}
+
+export interface FreeePreviewResult {
+  ok: boolean;
+  items: FreeeDepositCandidate[];
+  totalFetched: number;
+  newCount: number;
+  alreadyImportedCount: number;
+  lookbackDays?: number;
+  tokenRefreshed?: boolean;
+  status?: number;
+  message?: string;
+  needsGasUpdate?: boolean;
+}
+
+export interface FreeeImportSelectionItem {
+  txId: string;
+  date: string;
+  amount: number;
+  payerName: string;
+  memberNo: string;
+}
+
+export interface FreeeImportResult {
+  ok: boolean;
+  imported?: number;
+  matchedCount?: number;
+  unmatchedCount?: number;
+  skippedCount?: number;
+  status?: number;
+  message?: string;
+  needsGasUpdate?: boolean;
 }
