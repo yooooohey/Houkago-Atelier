@@ -1,0 +1,6 @@
+{
+  "name": "アトリエさんα",
+  "description": "児童向けアート教室「アトリエさんα」の会員名簿・予約・チケット・Googleドライブ連携管理アプリ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

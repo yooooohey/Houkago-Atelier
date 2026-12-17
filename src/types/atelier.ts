@@ -1,0 +1,280 @@
+export const APP_NAME = 'アトリエさんα';
+export const BASE_VERSION = 0.1;
+export const VERSION_STEP = 0.1;
+
+export type ThemeMode = 'light' | 'dark';
+export type TextSize = 'small' | 'medium' | 'large';
+export type ViewRole = 'developer' | 'staff' | 'member';
+
+export type NavTab =
+  | 'members'
+  | 'schedule'
+  | 'records'
+  | 'payments'
+  | 'tickets'
+  | 'staff'
+  | 'logs';
+
+export type TicketType =
+  | 'クラス１ 初回チケット'
+  | 'クラス１ 短日チケット'
+  | 'クラス１ 5回チケット'
+  | 'クラス１ スタッフ専用チケット'
+  | 'クラス２ 初回チケット'
+  | 'クラス２ 短日チケット'
+  | 'クラス２ 5回チケット'
+  | 'クラス２ 10回チケット'
+  | 'クラス２ スタッフ専用チケット'
+  | '保険料'
+  | (string & {});
+
+export const TICKET_TYPES: TicketType[] = [
+  'クラス１ 初回チケット',
+  'クラス１ 短日チケット',
+  'クラス１ 5回チケット',
+  'クラス１ スタッフ専用チケット',
+  'クラス２ 初回チケット',
+  'クラス２ 短日チケット',
+  'クラス２ 5回チケット',
+  'クラス２ 10回チケット',
+  'クラス２ スタッフ専用チケット',
+  '保険料',
+];
+
+export type StaffRole = '先生' | 'アシスタント';
+
+export type MemberGender = '男の子' | '女の子' | '無回答' | '';
+
+export type SoftDeleteEntity =
+  | 'member'
+  | 'payment'
+  | 'ticket'
+  | 'attendance'
+  | 'staff'
+  | 'school'
+  | 'ticketMaster'
+  | 'schedule'
+  | 'sessionRecord';
+
+export interface TicketMasterRecord {
+  name: string;
+  availableSlots: string;
+  usableCount: number;
+  validityRule: string;
+  price: number;
+  deleted?: boolean;
+}
+
+export interface FormDuplicateAlert {
+  responseKey: string;
+  childName: string;
+  furigana: string;
+  birthDate: string;
+  guardianName: string;
+  schoolName: string;
+  submittedAt: string;
+  existingMembers: Array<{
+    memberNo: string;
+    childName: string;
+    birthDate?: string;
+    guardianName?: string;
+    initialFormSubmittedDate?: string;
+  }>;
+}
+
+export interface SchoolRecord {
+  name: string;
+  shortName?: string;
+  address: string;
+  phone: string;
+  category?: string;
+  municipality?: string;
+  deleted?: boolean;
+}
+
+export interface MemberProfile {
+  memberNo: string;
+  childLastName: string;
+  childFirstName: string;
+  childName: string;
+  furiganaLast: string;
+  furiganaFirst: string;
+  furigana: string;
+  birthDate: string; // YYYY-MM-DD
+  gender: MemberGender;
+  photoFileId: string;
+  schoolName: string;
+  grade: string;
+  address: string;
+  childPhone: string;
+  likesStrengths: string;
+  dislikesCaution: string;
+  healthAllergy: string;
+  otherNotes: string;
+  guardianLastName: string;
+  guardianFirstName: string;
+  guardianName: string;
+  guardianPhone: string;
+  email: string;
+  returnMethod: string;
+  pickup1Name: string;
+  pickup1Relation: string;
+  pickup1Phone: string;
+  pickup2Name: string;
+  pickup2Relation: string;
+  pickup2Phone: string;
+  // 管理スタッフ用
+  snsConsent: string;
+  guideCheckedDate: string;
+  guideApprovedDate: string;
+  firstAttendanceDate: string;
+  initialFormSubmittedDate: string;
+  firstBookingDate: string;
+  initialFeePaidDate: string;
+  insuranceRegisteredDate: string;
+  lineId: string;
+  soloAttendance: boolean;
+  insuranceNotes: string;
+  staffMemo: string;
+  familyMemberNos: string[];
+  hasPassword?: boolean;
+  sortOrder: number;
+  deleted?: boolean;
+}
+
+export type PaymentMethod = '銀行振込' | '現金' | '';
+
+export interface PaymentRecord {
+  recordId: string;
+  memberNo: string;
+  date: string;
+  type: '入金' | '返金';
+  paymentMethod?: PaymentMethod;
+  payerName?: string;
+  amount: number;
+  memo: string;
+  deleted?: boolean;
+}
+
+export interface TicketRecord {
+  ticketId: string;
+  memberNo: string;
+  ticketType: TicketType;
+  expiresAt: string;
+  remainingCount: number;
+  usedDates: string[];
+  price?: number;
+  memo: string;
+  deleted?: boolean;
+}
+
+export interface AttendanceRecord {
+  attendanceId: string;
+  memberNo: string;
+  date: string;
+  participantName: string;
+  memo: string;
+  deleted?: boolean;
+}
+
+export interface StaffMember {
+  staffId: string;
+  role: StaffRole;
+  name: string;
+  thumbnailFileId: string;
+  memberNos: string[];
+  sortOrder: number;
+  hasPassword?: boolean;
+  deleted?: boolean;
+}
+
+export interface ScheduleSession {
+  scheduleId: string;
+  date: string; // YYYY-MM-DD
+  time: string;
+  capacity: number;
+  waitlistCapacity: number;
+  participants: string[];
+  waitlist: string[];
+  staffNames: string[];
+  mediaFileIds: string[];
+  announcementText?: string;
+  announcementUrl?: string;
+  memo: string;
+  calendarEventId: string;
+  sortOrder: number;
+  deleted?: boolean;
+}
+
+export interface SessionRecord {
+  recordId: string;
+  scheduleId?: string;
+  date: string; // YYYY-MM-DD
+  time: string;
+  participants: string[];
+  staffNames: string[];
+  mediaFileIds: string[];
+  memo: string;
+  deleted?: boolean;
+}
+
+export interface ActivityLog {
+  timestamp: string;
+  actor: string;
+  category: string;
+  action: string;
+  detail: string;
+}
+
+export interface DriveMediaItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime: string;
+  size?: string;
+  folder: 'profile' | 'session' | 'staff';
+  isVideo: boolean;
+  tags?: string[];
+}
+
+export interface WorkspaceSnapshot {
+  members: MemberProfile[];
+  payments: PaymentRecord[];
+  tickets: TicketRecord[];
+  attendances: AttendanceRecord[];
+  staff: StaffMember[];
+  schools: SchoolRecord[];
+  ticketMasters: TicketMasterRecord[];
+  schedules: ScheduleSession[];
+  sessionRecords: SessionRecord[];
+  logs: ActivityLog[];
+  syncedAt: string;
+  warnings?: string[];
+  needsReauth?: boolean;
+}
+
+export interface DeviceAuthStatus {
+  authenticated: boolean;
+  needsSetup: boolean;
+  deviceIdLabel?: string;
+  accountType?: 'staff' | 'member';
+  memberNo?: string;
+  staffId?: string;
+  displayName?: string;
+  isDeveloper?: boolean;
+  serverSyncMode?: 'service_account' | 'gas_webapp' | 'none';
+  configuredSecrets: {
+    gasWebApp: boolean;
+    serviceAccount?: boolean;
+    freee: boolean;
+    line: boolean;
+  };
+}
+
+export interface ConfirmationRequest {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  destructive?: boolean;
+  onConfirm: () => Promise<void> | void;
+}
