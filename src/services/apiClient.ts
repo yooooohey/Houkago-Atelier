@@ -3,6 +3,7 @@ import type {
   DeviceAuthStatus,
   DriveMediaItem,
   FormDuplicateAlert,
+  FormPreviewResult,
   MemberProfile,
   ScheduleSession,
   SchoolRecord,
@@ -341,6 +342,13 @@ export const fetchCalendarEvents = (force = false) =>
     }>;
     warning?: string;
   }>(`/api/workspace/calendar/events${force ? '?force=1' : ''}`, {requireGoogle: true});
+
+export const previewGoogleFormResponses = () =>
+  requestJson<FormPreviewResult>('/api/workspace/forms/preview', {
+    method: 'POST',
+    body: {},
+    requireGoogle: true,
+  });
 
 export const syncGoogleFormResponses = (actor: string, forceAddKeys?: string[]) =>
   requestJson<{

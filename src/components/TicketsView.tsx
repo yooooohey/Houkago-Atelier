@@ -3,15 +3,19 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   Eye,
   MessageCircle,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShoppingCart,
   Ticket,
   Trash2,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   addPaymentRecord,
@@ -81,6 +85,7 @@ interface TicketDraft {
   price: number;
   usedDatesText: string;
   memo: string;
+  linkedPaymentTag?: string;
   deleted?: boolean;
 }
 
@@ -105,6 +110,10 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   const [paymentSortDir, setPaymentSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingPayment, setEditingPayment] = useState<PaymentDraft | null>(null);
   const [editingTicket, setEditingTicket] = useState<TicketDraft | null>(null);
+  const [viewingPaymentId, setViewingPaymentId] = useState<string | null>(null);
+  const [purchaseTargetMemberNo, setPurchaseTargetMemberNo] = useState<string>('');
+  const [purchaseTicketQty, setPurchaseTicketQty] = useState<Record<string, number>>({});
+  const [purchaseMemo, setPurchaseMemo] = useState<string>('');
 
   const activeMembers = useMemo(() => members.filter((m) => !m.deleted), [members]);
 
@@ -237,6 +246,298 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
     [tickets, isDevMode, showDeleted],
   );
 
+  const PAYMENT_TAG_RE = /\s*\[入金ID:([^\]]+)\]/;
+  const extractPaymentIdFromMemo = (memo: string): string => {
+    const m = String(memo || '').match(PAYMENT_TAG_RE);
+    return m ? m[1].trim() : '';
+  };
+  const formatTicketMemoDisplay = (memo: string): string =>
+    String(memo || '').replace(PAYMENT_TAG_RE, '').trim();
+
+  const ticketsByPaymentId = useMemo(() => {
+    const map = new Map<string, TicketRecord[]>();
+    const pushTicket = (paymentId: string, t: TicketRecord) => {
+      const list = map.get(paymentId);
+      if (list) list.push(t);
+      else map.set(paymentId, [t]);
+    };
+
+    const activeTicketList = tickets.filter((t) => !t.deleted);
+    const untagged: TicketRecord[] = [];
+    for (const t of activeTicketList) {
+      const taggedPaymentId = extractPaymentIdFromMemo(t.memo);
+      if (taggedPaymentId) {
+        pushTicket(taggedPaymentId, t);
+      } else {
+        untagged.push(t);
+      }
+    }
+
+    if (untagged.length > 0) {
+      for (const t of untagged) {
+        if (!t.memo || !t.memo.includes('入金分')) continue;
+        const matchedPayment = payments.find(
+          (p) =>
+            !p.deleted &&
+            p.date &&
+            normalizeMemberIdMatch(p.memberNo, t.memberNo) &&
+            t.memo.includes(`${formatDateMdW(p.date)} 入金分`),
+        );
+        if (matchedPayment) {
+          pushTicket(matchedPayment.recordId, t);
+        }
+      }
+    }
+    return map;
+  }, [tickets, payments]);
+
+  const summarizeLinkedTickets = (payment: PaymentRecord) => {
+    const linked = ticketsByPaymentId.get(payment.recordId) || [];
+    if (linked.length === 0) return [];
+    const grouped = new Map<string, {label: string; count: number}>();
+    for (const t of linked) {
+      const sameMember =
+        !payment.memberNo || normalizeMemberIdMatch(t.memberNo, payment.memberNo);
+      const baseLabel = sameMember
+        ? String(t.ticketType)
+        : `${resolveMemberName(t.memberNo)}: ${t.ticketType}`;
+      const key = `${t.memberNo}|${t.ticketType}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        grouped.set(key, {label: baseLabel, count: 1});
+      }
+    }
+    return Array.from(grouped.entries()).map(([key, info]) => ({
+      key,
+      label: info.count > 1 ? `${info.label} ×${info.count}` : info.label,
+    }));
+  };
+
+  const buildLinkedTicketQty = (paymentId: string, memberNo: string): Record<string, number> => {
+    const linked = ticketsByPaymentId.get(paymentId) || [];
+    const counts: Record<string, number> = {};
+    for (const t of linked) {
+      if (memberNo && !normalizeMemberIdMatch(t.memberNo, memberNo)) continue;
+      const key = String(t.ticketType);
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
+  };
+
+  const openTicketEditModal = (t: TicketRecord) => {
+    const taggedId = extractPaymentIdFromMemo(t.memo);
+    setEditingTicket({
+      ticketId: t.ticketId,
+      memberNo: t.memberNo,
+      ticketType: t.ticketType,
+      expiresAt: t.expiresAt,
+      remainingCount: t.remainingCount,
+      price: t.price ?? 0,
+      usedDatesText: t.usedDates.join(', '),
+      memo: formatTicketMemoDisplay(t.memo),
+      linkedPaymentTag: taggedId ? `[入金ID:${taggedId}]` : '',
+      deleted: t.deleted,
+    });
+  };
+
+  const openPaymentDetail = (p: PaymentRecord) => {
+    const linked = ticketsByPaymentId.get(p.recordId) || [];
+    const initialTarget = linked[0]?.memberNo || p.memberNo || activeMembers[0]?.memberNo || '';
+    setViewingPaymentId(p.recordId);
+    setPurchaseTargetMemberNo(initialTarget);
+    setPurchaseTicketQty(buildLinkedTicketQty(p.recordId, initialTarget));
+    setPurchaseMemo('');
+  };
+
+  const viewingPayment = useMemo(
+    () => (viewingPaymentId ? payments.find((p) => p.recordId === viewingPaymentId) || null : null),
+    [viewingPaymentId, payments],
+  );
+
+  const toggleTicketSelection = (masterName: string) => {
+    setPurchaseTicketQty((prev) => {
+      const current = prev[masterName] || 0;
+      const next = {...prev};
+      if (current > 0) {
+        delete next[masterName];
+      } else {
+        next[masterName] = 1;
+      }
+      return next;
+    });
+  };
+
+  const adjustTicketQty = (masterName: string, delta: number) => {
+    setPurchaseTicketQty((prev) => {
+      const nextVal = Math.max(0, (prev[masterName] || 0) + delta);
+      const next = {...prev};
+      if (nextVal <= 0) {
+        delete next[masterName];
+      } else {
+        next[masterName] = nextVal;
+      }
+      return next;
+    });
+  };
+
+  const computePaymentTicketChanges = (paymentId: string, targetNo: string) => {
+    const existingForTarget = (ticketsByPaymentId.get(paymentId) || []).filter((t) =>
+      targetNo ? normalizeMemberIdMatch(t.memberNo, targetNo) : false,
+    );
+    const toAdd: Array<{master: TicketMasterRecord; qty: number}> = [];
+    const toRemove: TicketRecord[] = [];
+    let existingManagedTotal = 0;
+
+    for (const tm of activeTicketMasters) {
+      const matchingExisting = existingForTarget.filter((t) => String(t.ticketType) === tm.name);
+      for (const t of matchingExisting) {
+        existingManagedTotal += Number(t.price ?? tm.price) || 0;
+      }
+      const desired = purchaseTicketQty[tm.name] || 0;
+      const diff = desired - matchingExisting.length;
+      if (diff > 0) {
+        toAdd.push({master: tm, qty: diff});
+      } else if (diff < 0) {
+        // Remove unused tickets first so used tickets are preserved whenever possible
+        const sortedForRemoval = [...matchingExisting].sort(
+          (a, b) => (a.usedDates?.length || 0) - (b.usedDates?.length || 0),
+        );
+        toRemove.push(...sortedForRemoval.slice(0, Math.abs(diff)));
+      }
+    }
+
+    const addCount = toAdd.reduce((s, x) => s + x.qty, 0);
+    const removeCount = toRemove.length;
+    return {
+      existingForTarget,
+      existingManagedTotal,
+      toAdd,
+      toRemove,
+      addCount,
+      removeCount,
+      hasChanges: addCount > 0 || removeCount > 0,
+    };
+  };
+
+  const handlePurchaseSelectedTickets = (payment: PaymentRecord) => {
+    const targetNo = purchaseTargetMemberNo || payment.memberNo;
+    if (!targetNo) {
+      onNotify('対象会員を選択してください');
+      return;
+    }
+
+    const {existingForTarget, toAdd, toRemove, addCount, removeCount, hasChanges} =
+      computePaymentTicketChanges(payment.recordId, targetNo);
+
+    if (!hasChanges) {
+      onNotify(
+        existingForTarget.length > 0
+          ? 'チケットの変更はありません'
+          : '購入するチケットを選択してください',
+      );
+      return;
+    }
+
+    const isModify = existingForTarget.length > 0;
+    const addPrice = toAdd.reduce((s, x) => s + x.master.price * x.qty, 0);
+    const removePrice = toRemove.reduce((s, t) => s + (Number(t.price) || 0), 0);
+    const deltaPrice = addPrice - removePrice;
+    const memberObj = resolveMemberProfile(targetNo);
+    const memberLabel = resolveMemberName(targetNo);
+    const curDeposit = calculateMemberDepositBalance(targetNo, payments, tickets);
+    const afterBal = curDeposit.balance - deltaPrice;
+
+    const addSummary = toAdd
+      .map((x) => (x.qty > 1 ? `${x.master.name} ×${x.qty}` : x.master.name))
+      .join('、');
+    const removeSummary = (() => {
+      const grouped = new Map<string, number>();
+      for (const t of toRemove) {
+        const k = String(t.ticketType);
+        grouped.set(k, (grouped.get(k) || 0) + 1);
+      }
+      return Array.from(grouped.entries())
+        .map(([name, cnt]) => (cnt > 1 ? `${name} ×${cnt}` : name))
+        .join('、');
+    })();
+
+    const balanceNote =
+      afterBal < 0
+        ? `（反映後の入金残高: -¥${Math.abs(afterBal).toLocaleString()}）`
+        : `（反映後の入金残高: ¥${afterBal.toLocaleString()}）`;
+    const usedWarning = toRemove.some((t) => (t.usedDates?.length || 0) > 0)
+      ? ' ※使用履歴があるチケットも取り消し対象に含まれます。'
+      : '';
+
+    const baseDate = payment.date || new Date().toISOString().slice(0, 10);
+    const defaultMemo = `${formatDateMdW(baseDate)} 入金分`;
+    const visibleMemo = purchaseMemo.trim()
+      ? `${defaultMemo} / ${purchaseMemo.trim()}`
+      : defaultMemo;
+    const finalMemo = payment.recordId
+      ? `${visibleMemo} [入金ID:${payment.recordId}]`
+      : visibleMemo;
+
+    const title = isModify
+      ? 'チケットの購入内容を変更しますか？'
+      : `選択したチケット（${addCount}件）を購入しますか？`;
+
+    const detailParts: string[] = [];
+    if (addCount > 0) detailParts.push(`追加: 「${addSummary}」（+¥${addPrice.toLocaleString()}）`);
+    if (removeCount > 0) {
+      detailParts.push(`取消: 「${removeSummary}」（-¥${removePrice.toLocaleString()}）`);
+    }
+    const description = isModify
+      ? `${memberLabel}さまのチケットを変更します（${detailParts.join(' / ')}）。${balanceNote}${usedWarning}`
+      : `${memberLabel}さまへ「${addSummary}」（合計 ¥${addPrice.toLocaleString()}）を発行します。${balanceNote}`;
+
+    requestConfirm({
+      title,
+      description,
+      confirmLabel: isModify ? '変更を反映する' : `${addCount}件を購入する`,
+      destructive: removeCount > 0 && addCount === 0,
+      onConfirm: async () => {
+        for (const t of toRemove) {
+          await setRecordDeleted({
+            entity: 'ticket',
+            id: t.ticketId,
+            deleted: true,
+            actor: actorName,
+          });
+        }
+        for (const {master, qty} of toAdd) {
+          const expiresAt = computeTicketExpiryDate(
+            master.validityRule,
+            baseDate,
+            memberObj?.firstBookingDate,
+          );
+          for (let i = 0; i < qty; i += 1) {
+            await addTicketRecord({
+              memberNo: targetNo,
+              ticketType: master.name as TicketType,
+              expiresAt,
+              remainingCount: master.usableCount,
+              price: master.price,
+              memo: finalMemo,
+              actor: actorName,
+            });
+          }
+        }
+        setPurchaseTicketQty({});
+        setPurchaseMemo('');
+        setViewingPaymentId(null);
+        await onRefresh();
+        onNotify(
+          isModify
+            ? `${memberLabel}さまの購入チケットを変更しました`
+            : `${memberLabel}さまのチケットを${addCount}件購入（発行）しました`,
+        );
+      },
+    });
+  };
+
   const openNewTicketModal = (targetMemberNo?: string) => {
     const memberNo = targetMemberNo || activeMembers[0]?.memberNo || '';
     const memberObj = activeMembers.find((m) => normalizeMemberIdMatch(m.memberNo, memberNo));
@@ -343,6 +644,9 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
           actor: actorName,
         });
         setEditingPayment(null);
+        if (nextDeleted && !isDevMode) {
+          setViewingPaymentId(null);
+        }
         await onRefresh();
         onNotify(nextDeleted ? '入金・返金履歴を削除しました' : '入金・返金履歴を復元しました');
       },
@@ -380,6 +684,12 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
       }します。${balanceNote}`,
       confirmLabel: isEdit ? '更新する' : '発行する',
       onConfirm: async () => {
+        const cleanMemo = editingTicket.memo.trim();
+        const savedMemo = editingTicket.linkedPaymentTag
+          ? cleanMemo
+            ? `${cleanMemo} ${editingTicket.linkedPaymentTag}`
+            : editingTicket.linkedPaymentTag
+          : cleanMemo;
         if (editingTicket.ticketId) {
           await saveTicketRecord({
             ticketId: editingTicket.ticketId,
@@ -389,7 +699,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
             remainingCount: editingTicket.remainingCount,
             usedDates: parsedUsedDates,
             price: ticketPrice,
-            memo: editingTicket.memo,
+            memo: savedMemo,
             actor: actorName,
           });
         } else {
@@ -399,7 +709,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
             expiresAt: editingTicket.expiresAt,
             remainingCount: editingTicket.remainingCount,
             price: ticketPrice,
-            memo: editingTicket.memo,
+            memo: savedMemo,
             actor: actorName,
           });
         }
@@ -690,7 +1000,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
               className="min-h-[36px] inline-flex items-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-3 text-xs font-semibold text-white disabled:opacity-45 whitespace-nowrap transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>freee入金を手動同期</span>
+              <span>freee同期</span>
             </button>
           ) : (
             <button
@@ -779,94 +1089,96 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
               <p className="mt-2.5 text-xs text-[#8C727D]">入金・返金履歴はまだありません</p>
             ) : (
               <div className="mt-2.5 divide-y divide-[#F7E5EC] dark:divide-[#382B31]">
-                {visiblePayments.map((p) => (
-                  <div
-                    key={p.recordId}
-                    className={`py-2 flex items-center justify-between gap-2 text-sm ${
-                      p.deleted ? 'opacity-65 bg-[#FDF0F1]/50 dark:bg-[#3A2024]/30 px-1.5 rounded' : ''
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-mono-num text-xs text-[#8C727D] dark:text-[#A48E96] flex items-center gap-1.5 flex-wrap">
-                        <span>
-                          {formatDateMdW(p.date)} · {memberNameMap.get(p.memberNo) || p.memberNo}
+                {visiblePayments.map((p) => {
+                  const linkedTicketSummaries = summarizeLinkedTickets(p);
+                  return (
+                    <div
+                      key={p.recordId}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openPaymentDetail(p)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openPaymentDetail(p);
+                        }
+                      }}
+                      className={`py-2 px-1.5 -mx-1.5 rounded flex items-center justify-between gap-2 text-sm cursor-pointer transition-colors hover:bg-[#FFF7F9] dark:hover:bg-[#31252B] ${
+                        p.deleted ? 'opacity-65 bg-[#FDF0F1]/50 dark:bg-[#3A2024]/30' : ''
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono-num text-xs text-[#8C727D] dark:text-[#A48E96] flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {formatDateMdW(p.date)} · {memberNameMap.get(p.memberNo) || p.memberNo}
+                          </span>
+                          {p.paymentMethod && (
+                            <span className="font-sans rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#32262C] px-1.5 py-0.5 text-[10px] font-semibold text-[#6E5660] dark:text-[#CBB6BE]">
+                              {p.paymentMethod}
+                            </span>
+                          )}
+                          {p.deleted && (
+                            <span className="font-sans font-semibold text-[#B93A48] dark:text-[#F2909A]">
+                              削除済
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-xs text-[#3A2930] dark:text-[#F7EDF0] flex items-center gap-1.5 flex-wrap">
+                          {p.payerName && (
+                            <span className="font-mono-num font-semibold text-[#6E5660] dark:text-[#E2CFD6]">
+                              {p.payerName}
+                            </span>
+                          )}
+                          {p.payerName && (p.memo || p.type) && (
+                            <span className="text-[#8C727D]">·</span>
+                          )}
+                          <span className="truncate">{p.memo || p.type}</span>
+                        </div>
+                        {linkedTicketSummaries.length > 0 && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {linkedTicketSummaries.map((item) => (
+                              <span
+                                key={item.key}
+                                className="inline-flex items-center gap-1 rounded border border-[#E8C5D0] dark:border-[#5A3E4A] bg-[#FCEEF2] dark:bg-[#35232B] px-1.5 py-0.5 text-[10px] font-medium text-[#9D3B55] dark:text-[#F4B4C4]"
+                              >
+                                <Ticket className="w-2.5 h-2.5 shrink-0" />
+                                <span>{item.label}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`font-mono-num font-bold whitespace-nowrap ${
+                            p.type === '返金'
+                              ? 'text-[#B93A48] dark:text-[#F2909A]'
+                              : 'text-[#3F7D5E] dark:text-[#7DC7A3]'
+                          }`}
+                        >
+                          {p.type === '返金' ? '-' : '+'}¥{p.amount.toLocaleString()}
                         </span>
-                        {p.paymentMethod && (
-                          <span className="font-sans rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#32262C] px-1.5 py-0.5 text-[10px] font-semibold text-[#6E5660] dark:text-[#CBB6BE]">
-                            {p.paymentMethod}
-                          </span>
-                        )}
-                        {p.deleted && (
-                          <span className="font-sans font-semibold text-[#B93A48] dark:text-[#F2909A]">
-                            削除済
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate text-xs text-[#3A2930] dark:text-[#F7EDF0] flex items-center gap-1.5 flex-wrap">
-                        {p.payerName && (
-                          <span className="font-mono-num font-semibold text-[#6E5660] dark:text-[#E2CFD6]">
-                            {p.payerName}
-                          </span>
-                        )}
-                        {p.payerName && (p.memo || p.type) && (
-                          <span className="text-[#8C727D]">·</span>
-                        )}
-                        <span className="truncate">{p.memo || p.type}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`font-mono-num font-bold whitespace-nowrap ${
-                          p.type === '返金'
-                            ? 'text-[#B93A48] dark:text-[#F2909A]'
-                            : 'text-[#3F7D5E] dark:text-[#7DC7A3]'
-                        }`}
-                      >
-                        {p.type === '返金' ? '-' : '+'}¥{p.amount.toLocaleString()}
-                      </span>
-                      {p.deleted ? (
-                        isDevMode && (
+                        {p.deleted && isDevMode && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={(e) => {
+                              e.stopPropagation();
                               handleTogglePaymentDeleted(
                                 p.recordId,
                                 `${formatDateMdW(p.date)} ${p.type} ¥${p.amount.toLocaleString()}`,
                                 false,
-                              )
-                            }
+                              );
+                            }}
                             className="min-h-[28px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2 text-[11px] font-semibold text-[#7C58A6] dark:text-[#D1B7F0]"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>復元</span>
                           </button>
-                        )
-                      ) : (
-                        <button
-                          type="button"
-                          title="編集"
-                          aria-label="編集"
-                          onClick={() =>
-                            setEditingPayment({
-                              recordId: p.recordId,
-                              memberNo: p.memberNo,
-                              date: p.date,
-                              type: p.type,
-                              paymentMethod: p.paymentMethod || '',
-                              payerName: p.payerName || '',
-                              amount: String(p.amount),
-                              memo: p.memo,
-                              deleted: p.deleted,
-                            })
-                          }
-                          className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -924,7 +1236,9 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                         <div className="text-xs text-[#8C727D] dark:text-[#A48E96] font-mono-num break-words">
                           有効期限: {t.expiresAt ? formatDateMdW(t.expiresAt) : '未設定'}
                           {t.usedDates.length > 0 ? ` · 使用日: ${formatDateListMdW(t.usedDates)}` : ''}
-                          {t.memo ? ` · ${t.memo}` : ''}
+                          {formatTicketMemoDisplay(t.memo)
+                            ? ` · ${formatTicketMemoDisplay(t.memo)}`
+                            : ''}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -953,19 +1267,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                             type="button"
                             title="編集"
                             aria-label="編集"
-                            onClick={() =>
-                              setEditingTicket({
-                                ticketId: t.ticketId,
-                                memberNo: t.memberNo,
-                                ticketType: t.ticketType,
-                                expiresAt: t.expiresAt,
-                                remainingCount: t.remainingCount,
-                                price: t.price ?? 0,
-                                usedDatesText: t.usedDates.join(', '),
-                                memo: t.memo,
-                                deleted: t.deleted,
-                              })
-                            }
+                            onClick={() => openTicketEditModal(t)}
                             className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]"
                           >
                             <Pencil className="w-3 h-3" />
@@ -1046,6 +1348,511 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Payment Detail Modal (with Multi-Ticket Purchase & Change) */}
+      {viewingPayment && (() => {
+        const targetNo = purchaseTargetMemberNo || viewingPayment.memberNo;
+        const targetMember = resolveMemberProfile(targetNo);
+        const paymentMember = resolveMemberProfile(viewingPayment.memberNo);
+        const depositInfo = calculateMemberDepositBalance(targetNo, payments, tickets);
+        const linkedTicketsAll = ticketsByPaymentId.get(viewingPayment.recordId) || [];
+        const {
+          existingForTarget,
+          existingManagedTotal,
+          addCount,
+          removeCount,
+          hasChanges,
+        } = computePaymentTicketChanges(viewingPayment.recordId, targetNo);
+        const isModifyMode = existingForTarget.length > 0;
+        const selectedItems = activeTicketMasters
+          .map((tm) => ({master: tm, qty: purchaseTicketQty[tm.name] || 0}))
+          .filter((x) => x.qty > 0);
+        const selectedCount = selectedItems.reduce((s, x) => s + x.qty, 0);
+        const selectedTotal = selectedItems.reduce((s, x) => s + x.master.price * x.qty, 0);
+        const deltaTotal = selectedTotal - existingManagedTotal;
+        const projectedBalance = depositInfo.balance - deltaTotal;
+        const paymentDiff = viewingPayment.amount - selectedTotal;
+        const memberTickets = targetNo
+          ? tickets.filter((t) => normalizeMemberIdMatch(t.memberNo, targetNo) && !t.deleted)
+          : [];
+
+        return (
+          <div
+            className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+            data-no-swipe="true"
+            onClick={() => setViewingPaymentId(null)}
+          >
+            <div
+              className="w-full max-w-xl max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#261D21] overflow-hidden shadow-lg"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Sticky Top Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] px-3.5 py-2.5 bg-[#FFF0F4] dark:bg-[#2E2228]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Wallet className="w-4 h-4 text-[#D45D79] dark:text-[#F29EB2] shrink-0" />
+                  <h2 className="text-sm sm:text-base font-bold text-[#3A2930] dark:text-[#F7EDF0] truncate">
+                    入金詳細
+                  </h2>
+                  {viewingPayment.deleted && (
+                    <span className="rounded bg-[#FDF0F1] dark:bg-[#3A2024] px-1.5 py-0.5 text-[10px] font-semibold text-[#B93A48] dark:text-[#F2909A]">
+                      削除済
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {viewingPayment.deleted ? (
+                    isDevMode && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleTogglePaymentDeleted(
+                            viewingPayment.recordId,
+                            `${formatDateMdW(viewingPayment.date)} ${viewingPayment.type} ¥${viewingPayment.amount.toLocaleString()}`,
+                            false,
+                          )
+                        }
+                        className="min-h-[32px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2.5 text-xs font-semibold text-[#7C58A6] dark:text-[#D1B7F0]"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>復元</span>
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      title="編集"
+                      aria-label="編集"
+                      onClick={() =>
+                        setEditingPayment({
+                          recordId: viewingPayment.recordId,
+                          memberNo: viewingPayment.memberNo,
+                          date: viewingPayment.date,
+                          type: viewingPayment.type,
+                          paymentMethod: viewingPayment.paymentMethod || '',
+                          payerName: viewingPayment.payerName || '',
+                          amount: String(viewingPayment.amount),
+                          memo: viewingPayment.memo,
+                          deleted: viewingPayment.deleted,
+                        })
+                      }
+                      className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34]"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="閉じる"
+                    onClick={() => setViewingPaymentId(null)}
+                    className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:text-[#3A2930] dark:hover:text-[#F7EDF0]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3.5">
+                {/* Payment Summary Card */}
+                <div className="rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A] p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono-num text-xs text-[#8C727D] dark:text-[#A48E96]">
+                          {formatDateMdW(viewingPayment.date)}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            viewingPayment.type === '返金'
+                              ? 'bg-[#FDF0F1] text-[#B93A48] dark:bg-[#3A2024] dark:text-[#F2909A]'
+                              : 'bg-[#EBF7F1] text-[#2F6F51] dark:bg-[#1E352B] dark:text-[#7DC7A3]'
+                          }`}
+                        >
+                          {viewingPayment.type}
+                        </span>
+                        {viewingPayment.paymentMethod && (
+                          <span className="rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#32262C] px-1.5 py-0.5 text-[10px] font-semibold text-[#6E5660] dark:text-[#CBB6BE]">
+                            {viewingPayment.paymentMethod}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
+                        {paymentMember
+                          ? `${paymentMember.childName}（${paymentMember.memberNo}）`
+                          : viewingPayment.memberNo || '会員未設定'}
+                      </div>
+                    </div>
+                    <div
+                      className={`font-mono-num text-xl font-bold whitespace-nowrap ${
+                        viewingPayment.type === '返金'
+                          ? 'text-[#B93A48] dark:text-[#F2909A]'
+                          : 'text-[#3F7D5E] dark:text-[#7DC7A3]'
+                      }`}
+                    >
+                      {viewingPayment.type === '返金' ? '-' : '+'}¥
+                      {viewingPayment.amount.toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1.5 border-t border-[#F7E5EC] dark:border-[#34272D] text-xs">
+                    <div>
+                      <span className="text-[#8C727D] dark:text-[#A48E96]">振込名: </span>
+                      <span className="font-mono-num font-medium text-[#3A2930] dark:text-[#F7EDF0]">
+                        {viewingPayment.payerName || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#8C727D] dark:text-[#A48E96]">メモ: </span>
+                      <span className="text-[#3A2930] dark:text-[#F7EDF0] break-words">
+                        {viewingPayment.memo || '—'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Linked Purchased Tickets (with individual Edit button) */}
+                {linkedTicketsAll.length > 0 && (
+                  <div className="rounded-md border border-[#E8C5D0] dark:border-[#5A3E4A] bg-[#FFFDFD] dark:bg-[#1F171A] p-3 space-y-1.5">
+                    <div className="text-xs font-bold text-[#9D3B55] dark:text-[#F29EB2] flex items-center gap-1.5">
+                      <Ticket className="w-3.5 h-3.5" />
+                      <span>この入金で購入済みのチケット（{linkedTicketsAll.length}件）</span>
+                    </div>
+                    <div className="divide-y divide-[#F7E5EC] dark:divide-[#34272D]">
+                      {linkedTicketsAll.map((t) => (
+                        <div
+                          key={t.ticketId}
+                          className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#3A2930] dark:text-[#F7EDF0] flex items-center gap-1.5 flex-wrap">
+                              {(!viewingPayment.memberNo ||
+                                !normalizeMemberIdMatch(t.memberNo, viewingPayment.memberNo)) && (
+                                <span className="text-[11px] font-medium text-[#6E5660] dark:text-[#CBB6BE]">
+                                  {resolveMemberName(t.memberNo)}:
+                                </span>
+                              )}
+                              <span className="truncate">{t.ticketType}</span>
+                              {typeof t.price === 'number' && t.price > 0 && (
+                                <span className="font-mono-num text-[11px] font-normal text-[#8C727D] dark:text-[#A48E96]">
+                                  ¥{t.price.toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] font-mono-num text-[#8C727D] dark:text-[#A48E96] truncate">
+                              期限: {t.expiresAt ? formatDateMdW(t.expiresAt) : '未設定'}
+                              {t.usedDates.length > 0
+                                ? ` · 使用日: ${formatDateListMdW(t.usedDates)}`
+                                : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono-num font-bold text-[#B94462] dark:text-[#F29EB2]">
+                              残 {t.remainingCount} 回
+                            </span>
+                            <button
+                              type="button"
+                              title="このチケットを編集"
+                              aria-label="このチケットを編集"
+                              onClick={() => openTicketEditModal(t)}
+                              className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34]"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Multi-Ticket Purchase / Change Section */}
+                {!viewingPayment.deleted && (
+                  <div className="rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A] p-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
+                        <ShoppingCart className="w-4 h-4 text-[#D45D79] dark:text-[#F29EB2]" />
+                        <span>
+                          {isModifyMode
+                            ? '購入チケットを変更（複数選択可）'
+                            : 'チケットを購入（複数選択可）'}
+                        </span>
+                      </div>
+                      {selectedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setPurchaseTicketQty({})}
+                          className="text-[11px] font-medium text-[#8C727D] hover:text-[#B94462] dark:text-[#A48E96] dark:hover:text-[#F29EB2]"
+                        >
+                          選択をクリア
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Target Member Selector */}
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6E5660] dark:text-[#CBB6BE]">
+                        購入対象会員
+                      </label>
+                      <select
+                        value={targetNo}
+                        onChange={(e) => {
+                          const nextNo = e.target.value;
+                          setPurchaseTargetMemberNo(nextNo);
+                          setPurchaseTicketQty(
+                            buildLinkedTicketQty(viewingPayment.recordId, nextNo),
+                          );
+                        }}
+                        className="mt-1 w-full min-h-[36px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFDFD] dark:bg-[#1C1518] px-2.5 text-xs sm:text-sm text-[#3A2930] dark:text-[#F7EDF0]"
+                      >
+                        <option value="">会員を選択してください</option>
+                        {activeMembers.map((m) => (
+                          <option key={m.memberNo} value={m.memberNo}>
+                            {m.childName}（{m.memberNo}）
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Ticket Master Multi-Select List */}
+                    <div className="divide-y divide-[#F7E5EC] dark:divide-[#34272D] rounded border border-[#F1D6DF] dark:border-[#44343C] overflow-hidden">
+                      {activeTicketMasters.map((tm) => {
+                        const qty = purchaseTicketQty[tm.name] || 0;
+                        const selected = qty > 0;
+                        return (
+                          <div
+                            key={tm.name}
+                            onClick={() => toggleTicketSelection(tm.name)}
+                            className={`px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors select-none ${
+                              selected
+                                ? 'bg-[#FCEEF2]/80 dark:bg-[#3A232B]/70'
+                                : 'bg-[#FFFFFF] dark:bg-[#1F171A] hover:bg-[#FFF7F9] dark:hover:bg-[#2A2025]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                                  selected
+                                    ? 'border-[#D45D79] bg-[#D45D79] text-white dark:border-[#F29EB2] dark:bg-[#C85A75]'
+                                    : 'border-[#D8B4C0] dark:border-[#5E4A53] bg-[#FFFFFF] dark:bg-[#261D21]'
+                                }`}
+                              >
+                                {selected && <Check className="w-3 h-3" />}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs sm:text-sm font-semibold text-[#3A2930] dark:text-[#F7EDF0] truncate">
+                                  {tm.name}
+                                </div>
+                                <div className="text-[11px] text-[#8C727D] dark:text-[#A48E96] font-mono-num">
+                                  {tm.usableCount > 0 ? `${tm.usableCount}回` : tm.validityRule || '年間'}
+                                  {' · '}¥{tm.price.toLocaleString()}
+                                </div>
+                              </div>
+                            </div>
+
+                            {selected ? (
+                              <div
+                                className="flex items-center gap-1 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  aria-label="減らす"
+                                  onClick={() => adjustTicketQty(tm.name, -1)}
+                                  className="w-7 h-7 inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34]"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="w-6 text-center font-mono-num text-xs font-bold text-[#B94462] dark:text-[#F29EB2]">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label="増やす"
+                                  onClick={() => adjustTicketQty(tm.name, 1)}
+                                  className="w-7 h-7 inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34]"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="font-mono-num text-xs font-semibold text-[#6E5660] dark:text-[#CBB6BE] shrink-0">
+                                ¥{tm.price.toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Optional Memo */}
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6E5660] dark:text-[#CBB6BE]">
+                        チケットメモ（任意・新規追加分に反映）
+                      </label>
+                      <input
+                        type="text"
+                        value={purchaseMemo}
+                        onChange={(e) => setPurchaseMemo(e.target.value)}
+                        placeholder={`未入力時は「${formatDateMdW(viewingPayment.date)} 入金分」を記録`}
+                        className="mt-1 w-full min-h-[34px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFDFD] dark:bg-[#1C1518] px-2.5 text-xs text-[#3A2930] dark:text-[#F7EDF0]"
+                      />
+                    </div>
+
+                    {/* Live Calculation & Balance Preview */}
+                    <div
+                      className={`rounded-md border p-2.5 text-xs space-y-1.5 ${
+                        hasChanges && projectedBalance < 0
+                          ? 'border-[#F0BFC5] bg-[#FDF0F1]/80 dark:border-[#6E363E] dark:bg-[#3A2024]/50'
+                          : 'border-[#DCECE3] bg-[#F2FAF6]/90 dark:border-[#355444] dark:bg-[#1E2E26]/60'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-semibold text-[#3A2930] dark:text-[#F7EDF0]">
+                          {targetMember ? `${targetMember.childName}さまの残高確認` : '入金残高確認'}
+                        </span>
+                        {viewingPayment.type === '入金' && selectedCount > 0 && (
+                          <span
+                            className={`font-mono-num text-[11px] font-semibold ${
+                              paymentDiff === 0
+                                ? 'text-[#2F6F51] dark:text-[#7DC7A3]'
+                                : 'text-[#6E5660] dark:text-[#CBB6BE]'
+                            }`}
+                          >
+                            {paymentDiff === 0
+                              ? 'この入金額と一致'
+                              : `この入金額との差額: ${paymentDiff > 0 ? '+' : '-'}¥${Math.abs(
+                                  paymentDiff,
+                                ).toLocaleString()}`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <div className="text-[10px] text-[#6E5660] dark:text-[#CBB6BE]">現在の残高</div>
+                          <div
+                            className={`font-mono-num text-xs sm:text-sm font-bold ${
+                              depositInfo.balance < 0
+                                ? 'text-[#B93A48] dark:text-[#F2909A]'
+                                : 'text-[#3F7D5E] dark:text-[#7DC7A3]'
+                            }`}
+                          >
+                            {depositInfo.balance < 0 ? '-' : ''}¥
+                            {Math.abs(depositInfo.balance).toLocaleString()}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-[#6E5660] dark:text-[#CBB6BE]">
+                            選択合計 ({selectedCount}件)
+                          </div>
+                          <div className="font-mono-num text-xs sm:text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
+                            ¥{selectedTotal.toLocaleString()}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-[#6E5660] dark:text-[#CBB6BE]">
+                            {isModifyMode ? '変更後残高' : '購入後残高'}
+                          </div>
+                          <div
+                            className={`font-mono-num text-xs sm:text-sm font-bold ${
+                              projectedBalance < 0
+                                ? 'text-[#B93A48] dark:text-[#F2909A]'
+                                : 'text-[#3F7D5E] dark:text-[#7DC7A3]'
+                            }`}
+                          >
+                            {projectedBalance < 0 ? '-' : ''}¥
+                            {Math.abs(projectedBalance).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!hasChanges || !targetNo}
+                      onClick={() => handlePurchaseSelectedTickets(viewingPayment)}
+                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#B24963] px-4 text-xs sm:text-sm font-semibold text-white disabled:opacity-45 transition-colors"
+                    >
+                      <Ticket className="w-4 h-4" />
+                      <span>
+                        {isModifyMode
+                          ? hasChanges
+                            ? `チケットを変更する（${[
+                                addCount > 0 ? `追加 ${addCount}件` : '',
+                                removeCount > 0 ? `取消 ${removeCount}件` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' / ')}）`
+                            : '現在の購入内容と同じです'
+                          : selectedCount > 0
+                            ? `選択したチケットを購入（${selectedCount}件 / ¥${selectedTotal.toLocaleString()}）`
+                            : '購入するチケットを選択してください'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Existing Member Tickets Reference */}
+                {targetNo && (
+                  <div className="rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A] p-3 space-y-1.5">
+                    <div className="text-xs font-bold text-[#6E5660] dark:text-[#CBB6BE] flex items-center gap-1.5">
+                      <Ticket className="w-3.5 h-3.5 text-[#B94462] dark:text-[#F29EB2]" />
+                      <span>
+                        {targetMember ? `${targetMember.childName}さまの` : ''}発行済みチケット（
+                        {memberTickets.length}件）
+                      </span>
+                    </div>
+                    {memberTickets.length === 0 ? (
+                      <p className="text-[11px] text-[#8C727D] dark:text-[#A48E96]">
+                        発行済みチケットはまだありません
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#F7E5EC] dark:divide-[#34272D]">
+                        {memberTickets.slice(0, 6).map((t) => (
+                          <div
+                            key={t.ticketId}
+                            className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[#3A2930] dark:text-[#F7EDF0] truncate">
+                                {t.ticketType}
+                                {typeof t.price === 'number' && t.price > 0 && (
+                                  <span className="ml-1.5 font-mono-num text-[11px] text-[#8C727D] dark:text-[#A48E96]">
+                                    ¥{t.price.toLocaleString()}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] font-mono-num text-[#8C727D] dark:text-[#A48E96] truncate">
+                                期限: {t.expiresAt ? formatDateMdW(t.expiresAt) : '未設定'}
+                                {formatTicketMemoDisplay(t.memo)
+                                  ? ` · ${formatTicketMemoDisplay(t.memo)}`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono-num font-bold text-[#B94462] dark:text-[#F29EB2]">
+                                残 {t.remainingCount} 回
+                              </span>
+                              <button
+                                type="button"
+                                title="チケットを編集"
+                                aria-label="チケットを編集"
+                                onClick={() => openTicketEditModal(t)}
+                                className="min-h-[26px] min-w-[26px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Payment Edit / Add Modal */}
       {editingPayment && (
@@ -1386,15 +2193,15 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                           normalizeMemberIdMatch(m.memberNo, editingTicket.memberNo),
                         );
                         const today = new Date().toISOString().slice(0, 10);
+                        const isUnusedEdit =
+                          !editingTicket.ticketId || editingTicket.usedDatesText.trim() === '';
                         setEditingTicket({
                           ...editingTicket,
                           ticketType: tt,
-                          remainingCount: editingTicket.ticketId
-                            ? editingTicket.remainingCount
-                            : (master?.usableCount ?? 1),
-                          price: editingTicket.ticketId
-                            ? editingTicket.price
-                            : (master?.price ?? 0),
+                          remainingCount: isUnusedEdit
+                            ? (master?.usableCount ?? 1)
+                            : editingTicket.remainingCount,
+                          price: isUnusedEdit ? (master?.price ?? 0) : editingTicket.price,
                           expiresAt: editingTicket.ticketId
                             ? editingTicket.expiresAt
                             : master

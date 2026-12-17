@@ -333,12 +333,25 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   const [showDeletedRecords, setShowDeletedRecords] = useState(false);
   const [localOrder, setLocalOrder] = useState<ScheduleSession[] | null>(null);
   const [editing, setEditing] = useState<ScheduleSession | null>(null);
+  const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [startTime, setStartTime] = useState(DEFAULT_START_TIME);
   const [endTime, setEndTime] = useState(DEFAULT_END_TIME);
   const [syncCalendar, setSyncCalendar] = useState(true);
   const [participantSearch, setParticipantSearch] = useState('');
   const [waitlistSearch, setWaitlistSearch] = useState('');
   const [editingRecord, setEditingRecord] = useState<SessionRecord | null>(null);
+  const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
+  const detailSchedule = useMemo(
+    () => (detailScheduleId ? schedules.find((s) => s.scheduleId === detailScheduleId) || null : null),
+    [detailScheduleId, schedules],
+  );
+  const detailRecord = useMemo(
+    () =>
+      detailRecordId
+        ? sessionRecords.find((r) => r.recordId === detailRecordId) || null
+        : null,
+    [detailRecordId, sessionRecords],
+  );
   const [recordStartTime, setRecordStartTime] = useState(DEFAULT_START_TIME);
   const [recordEndTime, setRecordEndTime] = useState(DEFAULT_END_TIME);
   const [recordParticipantSearch, setRecordParticipantSearch] = useState('');
@@ -1758,10 +1771,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
 
             return (
               <div
+                onClick={() => {
+                  if (reorderMode) return;
+                  setDetailScheduleId(session.scheduleId);
+                }}
                 className={`rounded-md border p-3 transition-colors ${
+                  reorderMode ? '' : 'cursor-pointer'
+                } ${
                   session.deleted
                     ? 'border-[#F0BFC5] dark:border-[#6E363E] bg-[#FDF0F1]/70 dark:bg-[#3A2024]/40 opacity-80'
-                    : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21]'
+                    : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] hover:border-[#E4AEBF] dark:hover:border-[#6B4F5C]'
                 }`}
               >
                 <div className="flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between">
@@ -1829,7 +1848,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                       {session.staffNames.length > 0 && (
                         <>
                           <span>·</span>
-                          <span>担当: {session.staffNames.join('、')}</span>
+                          <span>先生: {session.staffNames.join('、')}</span>
                         </>
                       )}
                     </div>
@@ -1867,6 +1886,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                               href={sanitizeHttpUrl(session.announcementUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
                               className="inline-flex items-center gap-1 font-semibold text-[#B94462] dark:text-[#F29EB2] hover:underline underline-offset-2 break-all"
                             >
                               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -1889,9 +1909,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                           <button
                             key={fid}
                             type="button"
-                            onClick={() =>
-                              openMediaLightbox(session.mediaFileIds, fid, session.participants)
-                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openMediaLightbox(session.mediaFileIds, fid, session.participants);
+                            }}
                             className="rounded overflow-hidden border border-[#F1D6DF] dark:border-[#44343C] focus:outline-none focus:ring-2 focus:ring-[#D45D79]"
                             aria-label="メディアを拡大表示"
                           >
@@ -1908,86 +1929,46 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                   </div>
 
                   {/* Right Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {isStaffView ? (
-                      <>
-                        {session.deleted && isDevMode && (
+                  {((isStaffView && session.deleted && isDevMode) || !isStaffView) && (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {isStaffView ? (
+                        session.deleted &&
+                        isDevMode && (
                           <button
                             type="button"
-                            onClick={() => handleToggleScheduleDeleted(session, false)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleScheduleDeleted(session, false);
+                            }}
                             className="min-h-[36px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2.5 text-xs font-semibold text-[#7C58A6] dark:text-[#D1B7F0] whitespace-nowrap"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             <span>復元</span>
                           </button>
-                        )}
-                        {!session.deleted && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const existingRec = activeRecordsByScheduleId.get(session.scheduleId);
-                              openRecordEditor(
-                                existingRec
-                                  ? {...existingRec}
-                                  : emptySessionRecord(session, usedMediaInAllRecords),
-                              );
-                            }}
-                            title={
-                              activeRecordsByScheduleId.has(session.scheduleId)
-                                ? '開室録を編集'
-                                : '開室録'
-                            }
-                            aria-label={
-                              activeRecordsByScheduleId.has(session.scheduleId)
-                                ? '開室録を編集'
-                                : '開室録'
-                            }
-                            className={`relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded border transition-colors ${
-                              activeRecordsByScheduleId.has(session.scheduleId)
-                                ? 'border-[#C7E2D2] dark:border-[#375A46] bg-[#EAF6EF] dark:bg-[#1E3529] text-[#2F6D4F] dark:text-[#86CFA9]'
-                                : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1E161A] text-[#9E3651] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]'
-                            }`}
-                          >
-                            <ClipboardList className="w-4 h-4" />
-                            <span className="pointer-events-none absolute left-0 lg:left-auto lg:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                              {activeRecordsByScheduleId.has(session.scheduleId)
-                                ? '開室録を編集'
-                                : '開室録'}
-                            </span>
-                          </button>
-                        )}
+                        )
+                      ) : alreadyBooked ? (
+                        <span className="text-xs font-semibold text-[#3F7D5E] dark:text-[#7DC7A3]">
+                          予約済み
+                        </span>
+                      ) : alreadyWaitlisted ? (
+                        <span className="text-xs font-semibold text-[#9A631B] dark:text-[#E8B76F]">
+                          キャンセル待ち中
+                        </span>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => openEditor({...session})}
-                          title="編集"
-                          aria-label="編集"
-                          className="relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors"
+                          disabled={!activeMember || (free === 0 && waitFree === 0)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleMemberReserve(session);
+                          }}
+                          className="min-h-[36px] rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-4 text-xs font-semibold text-white disabled:opacity-40 transition-colors whitespace-nowrap"
                         >
-                          <Edit3 className="w-4 h-4" />
-                          <span className="pointer-events-none absolute left-0 lg:left-auto lg:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                            編集
-                          </span>
+                          {free > 0 ? '予約する' : 'キャンセル待ち'}
                         </button>
-                      </>
-                    ) : alreadyBooked ? (
-                      <span className="text-xs font-semibold text-[#3F7D5E] dark:text-[#7DC7A3]">
-                        予約済み
-                      </span>
-                    ) : alreadyWaitlisted ? (
-                      <span className="text-xs font-semibold text-[#9A631B] dark:text-[#E8B76F]">
-                        キャンセル待ち中
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!activeMember || (free === 0 && waitFree === 0)}
-                        onClick={() => handleMemberReserve(session)}
-                        className="min-h-[36px] rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-4 text-xs font-semibold text-white disabled:opacity-40 transition-colors whitespace-nowrap"
-                      >
-                        {free > 0 ? '予約する' : 'キャンセル待ち'}
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -2240,10 +2221,11 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               displayedSessionRecords.map((rec) => (
               <div
                 key={rec.recordId}
-                className={`rounded-md border p-3 transition-colors ${
+                onClick={() => setDetailRecordId(rec.recordId)}
+                className={`rounded-md border p-3 transition-colors cursor-pointer ${
                   rec.deleted
                     ? 'border-[#F0BFC5] dark:border-[#6E363E] bg-[#FDF0F1]/70 dark:bg-[#3A2024]/40 opacity-80'
-                    : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21]'
+                    : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] hover:border-[#E4AEBF] dark:hover:border-[#6B4F5C]'
                 }`}
               >
                 <div className="flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between">
@@ -2281,7 +2263,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     {rec.staffNames.length > 0 && (
                       <div className="text-xs text-[#6E5660] dark:text-[#CBB6BE] break-words">
                         <span className="font-semibold text-[#8C727D] dark:text-[#A48E96] mr-1.5">
-                          担当スタッフ:
+                          先生:
                         </span>
                         {rec.staffNames.join('、')}
                       </div>
@@ -2324,9 +2306,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                                   <div className="relative aspect-square w-full overflow-hidden">
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        openMediaLightbox(rec.mediaFileIds, fid, rec.participants)
-                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openMediaLightbox(rec.mediaFileIds, fid, rec.participants);
+                                      }}
                                       className="w-full h-full block focus:outline-none focus:ring-2 focus:ring-[#D45D79]"
                                       aria-label="メディアを拡大表示"
                                     >
@@ -2391,12 +2374,13 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                           {hasMore && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setExpandedMediaRecordIds((prev) => ({
                                   ...prev,
                                   [rec.recordId]: !prev[rec.recordId],
-                                }))
-                              }
+                                }));
+                              }}
                               className="min-h-[30px] inline-flex items-center gap-1 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1E161A] px-2.5 text-xs font-medium text-[#9E3651] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors"
                             >
                               {isExpanded ? (
@@ -2417,29 +2401,18 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     })()}
                   </div>
 
-                  {isStaffView && (
+                  {isStaffView && rec.deleted && isDevMode && (
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      {rec.deleted && isDevMode && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleRecordDeleted(rec, false)}
-                          className="min-h-[36px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2.5 text-xs font-semibold text-[#7C58A6] dark:text-[#D1B7F0] whitespace-nowrap"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>復元</span>
-                        </button>
-                      )}
                       <button
                         type="button"
-                        onClick={() => openRecordEditor({...rec})}
-                        title="編集"
-                        aria-label="編集"
-                        className="relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleRecordDeleted(rec, false);
+                        }}
+                        className="min-h-[36px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2.5 text-xs font-semibold text-[#7C58A6] dark:text-[#D1B7F0] whitespace-nowrap"
                       >
-                        <Edit3 className="w-4 h-4" />
-                        <span className="pointer-events-none absolute left-0 lg:left-auto lg:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                          編集
-                        </span>
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>復元</span>
                       </button>
                     </div>
                   )}
@@ -2450,6 +2423,501 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
             </div>
           </div>
         </>
+      )}
+
+      {/* 予約帳 詳細モーダル */}
+      {detailSchedule && (() => {
+        const free = Math.max(0, detailSchedule.capacity - detailSchedule.participants.length);
+        const waitFree = Math.max(
+          0,
+          detailSchedule.waitlistCapacity - detailSchedule.waitlist.length,
+        );
+        const alreadyBooked =
+          activeMember && detailSchedule.participants.includes(activeMember.childName);
+        const alreadyWaitlisted =
+          activeMember && detailSchedule.waitlist.includes(activeMember.childName);
+        const hasLinkedRecord = activeRecordsByScheduleId.has(detailSchedule.scheduleId);
+
+        return (
+          <div
+            onClick={() => setDetailScheduleId(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+            data-no-swipe="true"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#261D21] overflow-hidden"
+            >
+              {/* Top Action Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] px-3 sm:px-4 py-2.5 bg-[#FFF7F9] dark:bg-[#261D21]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-sm sm:text-base font-bold text-[#3A2930] dark:text-[#F7EDF0] font-mono-num truncate">
+                    {formatDateMdW(detailSchedule.date)} {detailSchedule.time}
+                  </h2>
+                  {detailSchedule.deleted && (
+                    <span className="text-[11px] font-semibold text-[#B93A48] dark:text-[#F2909A] shrink-0">
+                      削除済
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isStaffView && (
+                    <>
+                      {detailSchedule.deleted && isDevMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleScheduleDeleted(detailSchedule, false)}
+                          title="復元"
+                          aria-label="復元"
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2.5 text-xs font-semibold text-[#7C58A6] dark:text-[#D1B7F0]"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>復元</span>
+                        </button>
+                      )}
+                      {!detailSchedule.deleted && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const existingRec = activeRecordsByScheduleId.get(
+                              detailSchedule.scheduleId,
+                            );
+                            setDetailScheduleId(null);
+                            openRecordEditor(
+                              existingRec
+                                ? {...existingRec}
+                                : emptySessionRecord(detailSchedule, usedMediaInAllRecords),
+                            );
+                          }}
+                          title={hasLinkedRecord ? '開室録を編集' : '開室録'}
+                          aria-label={hasLinkedRecord ? '開室録を編集' : '開室録'}
+                          className={`min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded border transition-colors ${
+                            hasLinkedRecord
+                              ? 'border-[#C7E2D2] dark:border-[#375A46] bg-[#EAF6EF] dark:bg-[#1E3529] text-[#2F6D4F] dark:text-[#86CFA9]'
+                              : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1E161A] text-[#9E3651] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]'
+                          }`}
+                        >
+                          <ClipboardList className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailScheduleId(null);
+                          openEditor({...detailSchedule});
+                        }}
+                        title="編集"
+                        aria-label="編集"
+                        className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1E161A] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDetailScheduleId(null)}
+                    title="閉じる"
+                    aria-label="閉じる"
+                    className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#3D2F36]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Detail Content */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <span
+                    className={`inline-flex items-center gap-1 font-semibold font-mono-num ${
+                      free > 0
+                        ? 'text-[#3F7D5E] dark:text-[#7DC7A3]'
+                        : waitFree > 0
+                          ? 'text-[#9A631B] dark:text-[#E8B76F]'
+                          : 'text-[#B93A48] dark:text-[#F2909A]'
+                    }`}
+                  >
+                    {free > 0 ? (
+                      <>
+                        <Armchair className="w-3.5 h-3.5 shrink-0" />
+                        <span>空席 {free}名</span>
+                      </>
+                    ) : waitFree > 0 ? (
+                      `満席 / キャンセル待ち可（残${waitFree}枠）`
+                    ) : (
+                      '満席・待機枠終了'
+                    )}
+                  </span>
+                  <span className="text-[#8C727D] dark:text-[#A48E96] font-mono-num">
+                    参加枠 {detailSchedule.participants.length}/{detailSchedule.capacity}名
+                  </span>
+                  <span className="text-[#8C727D] dark:text-[#A48E96] font-mono-num">
+                    待機枠 {detailSchedule.waitlist.length}/{detailSchedule.waitlistCapacity}名
+                  </span>
+                </div>
+
+                {detailSchedule.staffNames.length > 0 && (
+                  <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 text-xs">
+                    <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
+                      先生
+                    </div>
+                    <div className="text-[#3A2930] dark:text-[#EFE1E6]">
+                      {detailSchedule.staffNames.join('、')}
+                    </div>
+                  </div>
+                )}
+
+                {isStaffView && (
+                  <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 text-xs space-y-2">
+                    <div>
+                      <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
+                        参加者（{detailSchedule.participants.length}名）
+                      </div>
+                      {detailSchedule.participants.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {detailSchedule.participants.map((name) => (
+                            <span
+                              key={name}
+                              className="inline-flex items-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#2B2025] px-2 py-0.5 text-xs font-medium text-[#3A2930] dark:text-[#F7EDF0]"
+                            >
+                              {name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[#8C727D] dark:text-[#A48E96]">まだ参加者はいません</p>
+                      )}
+                    </div>
+
+                    {detailSchedule.waitlist.length > 0 && (
+                      <div className="pt-2 border-t border-[#F7E5EC] dark:border-[#382B31]">
+                        <div className="font-semibold text-[#9A631B] dark:text-[#E8B76F] mb-1">
+                          キャンセル待ち（{detailSchedule.waitlist.length}名）
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {detailSchedule.waitlist.map((name) => (
+                            <span
+                              key={name}
+                              className="inline-flex items-center rounded border border-[#F0D5AC] dark:border-[#6B502A] bg-[#FDF4E6] dark:bg-[#3A2B18] px-2 py-0.5 text-xs font-medium text-[#9A631B] dark:text-[#F0BE78]"
+                            >
+                              {name}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(detailSchedule.announcementText?.trim() ||
+                  sanitizeHttpUrl(detailSchedule.announcementUrl)) && (
+                  <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 space-y-1.5 text-xs">
+                    <div className="inline-flex items-center gap-1 font-semibold text-[#B94462] dark:text-[#F29EB2]">
+                      <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                      <span>お知らせ</span>
+                    </div>
+                    {detailSchedule.announcementText?.trim() && (
+                      <p className="text-[#3A2930] dark:text-[#EFE1E6] whitespace-pre-line leading-relaxed">
+                        {detailSchedule.announcementText.trim()}
+                      </p>
+                    )}
+                    {sanitizeHttpUrl(detailSchedule.announcementUrl) && (
+                      <div>
+                        <a
+                          href={sanitizeHttpUrl(detailSchedule.announcementUrl)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[#B94462] dark:text-[#F29EB2] hover:underline underline-offset-2 break-all"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          <span>{sanitizeHttpUrl(detailSchedule.announcementUrl)}</span>
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {detailSchedule.memo && (
+                  <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 text-xs">
+                    <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
+                      メモ
+                    </div>
+                    <p className="text-[#3A2930] dark:text-[#EFE1E6] whitespace-pre-line leading-relaxed">
+                      {detailSchedule.memo}
+                    </p>
+                  </div>
+                )}
+
+                {detailSchedule.mediaFileIds.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-[#8C727D] dark:text-[#A48E96]">
+                      メディア（{detailSchedule.mediaFileIds.length}件）
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      {detailSchedule.mediaFileIds.map((fid) => (
+                        <button
+                          key={fid}
+                          type="button"
+                          onClick={() =>
+                            openMediaLightbox(
+                              detailSchedule.mediaFileIds,
+                              fid,
+                              detailSchedule.participants,
+                            )
+                          }
+                          className="aspect-square rounded overflow-hidden border border-[#F1D6DF] dark:border-[#44343C] focus:outline-none focus:ring-2 focus:ring-[#D45D79]"
+                          aria-label="メディアを拡大表示"
+                        >
+                          <DriveMedia
+                            fileId={fid}
+                            alt="開催の様子"
+                            isVideo={mediaById.get(fid)?.isVideo}
+                            className="w-full h-full"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!isStaffView && (
+                  <div className="pt-2 border-t border-[#F1D6DF] dark:border-[#44343C] flex items-center justify-end">
+                    {alreadyBooked ? (
+                      <span className="text-xs font-semibold text-[#3F7D5E] dark:text-[#7DC7A3]">
+                        予約済み
+                      </span>
+                    ) : alreadyWaitlisted ? (
+                      <span className="text-xs font-semibold text-[#9A631B] dark:text-[#E8B76F]">
+                        キャンセル待ち中
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!activeMember || (free === 0 && waitFree === 0)}
+                        onClick={() => handleMemberReserve(detailSchedule)}
+                        className="min-h-[36px] rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-4 text-xs font-semibold text-white disabled:opacity-40 transition-colors"
+                      >
+                        {free > 0 ? '予約する' : 'キャンセル待ち'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 開室録 詳細モーダル */}
+      {detailRecord && (
+        <div
+          onClick={() => setDetailRecordId(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+          data-no-swipe="true"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#261D21] overflow-hidden"
+          >
+            {/* Top Action Header */}
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] px-3 sm:px-4 py-2.5 bg-[#FFF7F9] dark:bg-[#261D21]">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-[#3A2930] dark:text-[#F7EDF0] font-mono-num truncate">
+                  {formatDateMdW(detailRecord.date)} {detailRecord.time}
+                </h2>
+                {detailRecord.deleted && (
+                  <span className="text-[11px] font-semibold text-[#B93A48] dark:text-[#F2909A] shrink-0">
+                    削除済
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isStaffView && (
+                  <>
+                    {detailRecord.deleted && isDevMode && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleRecordDeleted(detailRecord, false)}
+                        title="復元"
+                        aria-label="復元"
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded border border-[#C9B3E3] dark:border-[#6A518B] bg-[#F5EFFB] dark:bg-[#312442] px-2.5 text-xs font-semibold text-[#7C58A6] dark:text-[#D1B7F0]"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>復元</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailRecordId(null);
+                        openRecordEditor({...detailRecord});
+                      }}
+                      title="編集"
+                      aria-label="編集"
+                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1E161A] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDetailRecordId(null)}
+                  title="閉じる"
+                  aria-label="閉じる"
+                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#3D2F36]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Detail Content */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span className="font-mono-num font-semibold text-[#B94462] dark:text-[#F29EB2]">
+                  参加 {detailRecord.participants.length}名
+                </span>
+                {detailRecord.mediaFileIds.length > 0 && (
+                  <span className="font-mono-num text-[#8C727D] dark:text-[#A48E96]">
+                    メディア {detailRecord.mediaFileIds.length}件
+                  </span>
+                )}
+              </div>
+
+              {detailRecord.participants.length > 0 && (
+                <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 text-xs">
+                  <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
+                    {isStaffView ? '参加者' : '参加メンバー'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detailRecord.participants.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#2B2025] px-2 py-0.5 text-xs font-medium text-[#3A2930] dark:text-[#F7EDF0]"
+                      >
+                        {name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {detailRecord.staffNames.length > 0 && (
+                <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 text-xs">
+                  <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
+                    先生
+                  </div>
+                  <div className="text-[#3A2930] dark:text-[#EFE1E6]">
+                    {detailRecord.staffNames.join('、')}
+                  </div>
+                </div>
+              )}
+
+              {detailRecord.memo && (
+                <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 text-xs">
+                  <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
+                    開催メモ
+                  </div>
+                  <p className="text-[#3A2930] dark:text-[#EFE1E6] whitespace-pre-line leading-relaxed break-words">
+                    {detailRecord.memo}
+                  </p>
+                </div>
+              )}
+
+              {detailRecord.mediaFileIds.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-[#8C727D] dark:text-[#A48E96]">
+                    写真・動画（{detailRecord.mediaFileIds.length}件）
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {detailRecord.mediaFileIds.map((fid) => {
+                      const mediaItem = mediaById.get(fid);
+                      const itemTags = mediaItem?.tags || [];
+                      return (
+                        <div
+                          key={fid}
+                          className="relative flex flex-col rounded overflow-hidden border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFBFD] dark:bg-[#1E161A]"
+                        >
+                          <div className="relative aspect-square w-full overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openMediaLightbox(
+                                  detailRecord.mediaFileIds,
+                                  fid,
+                                  detailRecord.participants,
+                                )
+                              }
+                              className="w-full h-full block focus:outline-none focus:ring-2 focus:ring-[#D45D79]"
+                              aria-label="メディアを拡大表示"
+                            >
+                              <DriveMedia
+                                fileId={fid}
+                                alt={mediaItem?.name || '開催の様子'}
+                                isVideo={mediaItem?.isVideo}
+                                className="w-full h-full"
+                              />
+                            </button>
+                            {mediaItem?.isVideo && (
+                              <span className="pointer-events-none absolute top-1 left-1 inline-flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                <Film className="w-2.5 h-2.5" />
+                                <span>動画</span>
+                              </span>
+                            )}
+                            {isStaffView && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTaggingMediaId(fid);
+                                  setTagModalInput('');
+                                  setTagModalMemberSearch('');
+                                }}
+                                title="タグを編集"
+                                aria-label="タグを編集"
+                                className={`absolute top-1 right-1 min-h-[24px] min-w-[24px] inline-flex items-center justify-center gap-0.5 rounded px-1 text-[10px] font-semibold transition-colors ${
+                                  itemTags.length > 0
+                                    ? 'bg-[#D45D79]/90 text-white hover:bg-[#BF4A66]'
+                                    : 'bg-black/55 text-white/90 hover:bg-black/75'
+                                }`}
+                              >
+                                <Tag className="w-2.5 h-2.5" />
+                                {itemTags.length > 0 && (
+                                  <span className="font-mono-num">{itemTags.length}</span>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          {itemTags.length > 0 && (
+                            <div className="flex flex-wrap gap-1 px-1.5 py-1 border-t border-[#F7E5EC] dark:border-[#382B31]">
+                              {itemTags.slice(0, 3).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="inline-flex items-center rounded bg-[#FDEBF0] dark:bg-[#3A232B] px-1.5 py-0.5 text-[10px] font-medium text-[#9E3651] dark:text-[#F29EB2] max-w-full truncate"
+                                >
+                                  #{tag}
+                                </span>
+                              ))}
+                              {itemTags.length > 3 && (
+                                <span className="text-[10px] font-mono-num text-[#8C727D] dark:text-[#A48E96] self-center">
+                                  +{itemTags.length - 3}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Staff Schedule Editor Modal */}
@@ -2821,7 +3289,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               {/* Multiple Staff Selection */}
               <div>
                 <label className="block text-xs font-medium text-[#6E5660] dark:text-[#CBB6BE]">
-                  担当スタッフ氏名（複数選択）
+                  先生（複数選択）
                 </label>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {activeStaff.length === 0 ? (
@@ -3251,7 +3719,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               {/* Staff Multi-Select */}
               <div>
                 <label className="block text-xs font-medium text-[#6E5660] dark:text-[#CBB6BE]">
-                  スタッフ氏名（複数登録）
+                  先生（複数登録）
                 </label>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {activeStaff.length === 0 ? (

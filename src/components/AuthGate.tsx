@@ -58,13 +58,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 pb-10 pt-2">
-        <div className="w-full max-w-md rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] p-6 sm:p-8 shadow-sm">
+        <div className="w-full max-w-md p-4 sm:p-6">
           {/* Logo & Subtitle */}
           <div className="flex flex-col items-center text-center mb-6">
             <img
               src={APP_ICON_SRC}
               alt={APP_NAME}
-              className="w-24 h-24 rounded-md object-cover bg-white border border-[#F1D6DF] dark:border-[#44343C]"
+              className="w-24 h-24 rounded-md object-cover"
             />
             <p className="mt-3 text-sm font-semibold tracking-tight text-[#6E5660] dark:text-[#CBB6BE]">
               {APP_NAME}{' '}
@@ -92,7 +92,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={accessId}
                     onChange={(e) => setAccessId(e.target.value)}
                     placeholder="IDを入力して下さい。"
-                    className="w-full min-h-[40px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1C1518] px-3 text-sm font-mono-num"
+                    className="w-full min-h-[40px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-3 text-sm font-mono-num"
                   />
                 </div>
 
@@ -107,7 +107,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="パスワードを入力して下さい。"
-                    className="w-full min-h-[40px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1C1518] px-3 text-sm"
+                    className="w-full min-h-[40px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-3 text-sm"
                   />
                 </div>
 
@@ -123,7 +123,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="もう一度パスワードを入力して下さい。"
-                      className="w-full min-h-[40px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1C1518] px-3 text-sm"
+                      className="w-full min-h-[40px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-3 text-sm"
                     />
                   </div>
                 )}

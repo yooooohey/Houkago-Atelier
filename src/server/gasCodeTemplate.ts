@@ -43,7 +43,7 @@ export function buildGasSourceCode(config: {
  * 2. 「デプロイを管理」→鉛筆アイコン→「新バージョン」で再デプロイしてください。
  */
 
-const GAS_BACKEND_VERSION = 15;
+const GAS_BACKEND_VERSION = 16;
 
 /**
  * 権限承認用（コード更新後に1回だけエディタから実行してください）
@@ -1633,6 +1633,8 @@ function handleAppAction_(action, data) {
       return jsonOut_(apiReserveSchedule_(data));
     case 'calendarEvents':
       return jsonOut_(apiGetCalendarEvents_());
+    case 'previewForms':
+      return jsonOut_(apiPreviewForms_());
     case 'syncForms':
       return jsonOut_(apiSyncForms_(data));
     case 'driveList':
@@ -2829,7 +2831,7 @@ function apiSaveSchedule_(data) {
         }
         var title = 'アトリエさんα 開催 (' + (session.participants || []).length + '/' + session.capacity + '名)';
         var descLines = [
-          '担当: ' + ((session.staffNames || []).join(', ') || '未設定'),
+          '先生: ' + ((session.staffNames || []).join(', ') || '未設定'),
           '参加者: ' + ((session.participants || []).join(', ') || 'なし'),
         ];
         if (session.waitlist && session.waitlist.length > 0) {
@@ -3077,6 +3079,360 @@ function apiGetCalendarEvents_() {
     }
     return { ok: true, events: [], warning: 'カレンダー取得エラー: ' + rawMsg };
   }
+}
+
+function apiPreviewForms_() {
+  var entries = [];
+  try {
+    var form = FormApp.openById(CONFIG.FORM_ID);
+    var responses = form.getResponses();
+    responses.forEach(function (resp) {
+      var answerMap = {};
+      resp.getItemResponses().forEach(function (ir) {
+        var title = String(ir.getItem().getTitle() || '').trim();
+        var val = ir.getResponse();
+        answerMap[title] = Array.isArray(val) ? val.join(', ').trim() : String(val || '').trim();
+      });
+      entries.push({
+        answerMap: answerMap,
+        submittedAt: Utilities.formatDate(resp.getTimestamp(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss'),
+        respondentEmail: resp.getRespondentEmail() || '',
+      });
+    });
+  } catch (formErr) {
+    try {
+      var respSs = SpreadsheetApp.openById(CONFIG.FORM_ID);
+      var respSheet = respSs.getSheets()[0];
+      var rows = readDisplayRows_(respSheet);
+      var headers = rows[0] || [];
+      rows.slice(1).forEach(function (row) {
+        if (!row.some(Boolean)) return;
+        var answerMap = {};
+        headers.forEach(function (h, i) {
+          if (h) answerMap[String(h).trim()] = String(row[i] || '').trim();
+        });
+        var rawTs = answerMap['タイムスタンプ'] || answerMap['Timestamp'] || '';
+        var parsedTs =
+          formatDateTimeJst_(rawTs) ||
+          Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+        entries.push({
+          answerMap: answerMap,
+          submittedAt: parsedTs,
+          respondentEmail: '',
+        });
+      });
+    } catch (ssErr) {
+      return {
+        ok: false,
+        status: 404,
+        error:
+          'Googleフォームまたは回答シートを開けませんでした。FORM_IDがフォーム編集画面のIDになっているかご確認ください。',
+      };
+    }
+  }
+
+  var mSs = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+  var sheet = resolveMemberSheet_(mSs);
+  var allRows = readDisplayRows_(sheet);
+  var headerRow = allRows[0] || [];
+  var members = allRows
+    .slice(1)
+    .filter(function (r) {
+      return r.some(Boolean);
+    })
+    .map(function (r, idx) {
+      return rowToMember_(r, idx, headerRow);
+    });
+  var activeMembers = members.filter(function (m) {
+    return !m.deleted;
+  });
+
+  var masterSchools = [];
+  try {
+    var masterSs = SpreadsheetApp.openById(CONFIG.STAFF_SPREADSHEET_ID);
+    masterSchools = readSchoolsFromMaster_(masterSs);
+  } catch (e) {
+    Logger.log('Schools read skipped during forms preview: ' + e);
+  }
+
+  function normCmp_(field, val) {
+    var s = String(val || '').replace(/[\\s\\u3000]+/g, ' ').trim();
+    if (!s) return '';
+    if (field === 'birthDate') return normalizeDateYmd_(s);
+    if (
+      field === 'childPhone' ||
+      field === 'guardianPhone' ||
+      field === 'pickup1Phone' ||
+      field === 'pickup2Phone'
+    ) {
+      return normalizePhone_(s).replace(/[^0-9]/g, '');
+    }
+    if (field === 'childName' || field === 'furigana' || field === 'guardianName') {
+      return s.replace(/[\\s\\u3000]+/g, '');
+    }
+    return s;
+  }
+
+  var DIFF_FIELDS = [
+    ['childName', 'お子さまの名前'],
+    ['furigana', 'ふりがな'],
+    ['birthDate', '生年月日'],
+    ['gender', '性別'],
+    ['schoolName', '学校・園名'],
+    ['address', '住所'],
+    ['childPhone', 'お子さんの携帯電話'],
+    ['returnMethod', '帰宅方法'],
+    ['likesStrengths', '好きなこと・得意なこと'],
+    ['dislikesCaution', '苦手なこと・気をつけて欲しいこと'],
+    ['healthAllergy', '健康・アレルギー'],
+    ['otherNotes', 'その他伝達事項'],
+    ['guardianName', 'おうちの方の氏名'],
+    ['guardianPhone', 'おうちの方の連絡先'],
+    ['email', 'メールアドレス'],
+    ['pickup1Name', 'お迎え①お名前'],
+    ['pickup1Relation', 'お迎え①続柄'],
+    ['pickup1Phone', 'お迎え①電話番号'],
+    ['pickup2Name', 'お迎え②お名前'],
+    ['pickup2Relation', 'お迎え②続柄'],
+    ['pickup2Phone', 'お迎え②電話番号'],
+  ];
+
+  entries.sort(function (a, b) {
+    return String(a.submittedAt || '').localeCompare(String(b.submittedAt || ''));
+  });
+
+  var latestNewByKey = {};
+  var latestUpdateByMemberNo = {};
+  var matchedMemberNos = {};
+
+  entries.forEach(function (entry) {
+    var answerMap = entry.answerMap;
+    function pick() {
+      var keys = Array.prototype.slice.call(arguments);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (answerMap[key]) return answerMap[key];
+        var mapKeys = Object.keys(answerMap);
+        for (var j = 0; j < mapKeys.length; j++) {
+          if (mapKeys[j].indexOf(key) >= 0 && answerMap[mapKeys[j]]) {
+            return answerMap[mapKeys[j]];
+          }
+        }
+      }
+      return '';
+    }
+    function pickExact() {
+      var keys = Array.prototype.slice.call(arguments);
+      for (var k = 0; k < keys.length; k++) {
+        if (answerMap[keys[k]]) return answerMap[keys[k]];
+      }
+      return '';
+    }
+
+    var childLast = pickExact('お子さまの姓', 'お子様の姓', '姓');
+    var childFirst = pickExact('お子さまの名', 'お子様の名', '名');
+    var rawChildName = pick('お子さまの名前', 'お子様の名前', 'お子さまのお名前', 'お子様のお名前');
+    var rawKana =
+      pickExact('ふりがな', 'フリガナ', 'お子さまのふりがな', 'お子様のふりがな') || pick('ふりがな');
+    var inferredC = inferNameSplit_(rawChildName, rawKana, '');
+    var childLastName = childLast || inferredC.lastName;
+    var childFirstName = childFirst || inferredC.firstName;
+    var childName = combineName_(childLastName, childFirstName, rawChildName);
+    var email = pick('メールアドレス') || entry.respondentEmail || '';
+    if (!childName && !email) return;
+
+    var submittedAt = formatDateTimeJst_(entry.submittedAt);
+    var normChild = normalizeNameForDuplicate_(childName);
+    var kanaLast = pickExact('姓ふりがな', 'ふりがな（せい）', 'せい', 'セイ') || inferredC.furiganaLast;
+    var kanaFirst = pickExact('名ふりがな', 'ふりがな（めい）', 'めい', 'メイ') || inferredC.furiganaFirst;
+    var furigana = combineName_(kanaLast, kanaFirst, rawKana);
+    var rawGuard = pick('おうちの方の氏名', '保護者');
+    var inferredG = inferNameSplit_(rawGuard, '', childLastName);
+    var guardLast = pickExact('おうちの方の姓', '保護者の姓') || inferredG.lastName;
+    var guardFirst = pickExact('おうちの方の名', '保護者の名') || inferredG.firstName;
+    var guardianName = combineName_(guardLast, guardFirst, rawGuard);
+    var birthDate = normalizeDateYmd_(pick('生年月日'));
+    var address = pick('住所');
+    var rawSchool = pick('学校名');
+    var matchedSchool = matchSchoolFromMaster_(rawSchool, masterSchools, address);
+
+    var parsedData = {
+      childLastName: childLastName,
+      childFirstName: childFirstName,
+      childName: childName,
+      furiganaLast: kanaLast,
+      furiganaFirst: kanaFirst,
+      furigana: furigana,
+      birthDate: birthDate,
+      gender: normalizeGender_(pick('性別')),
+      schoolName: matchedSchool,
+      grade: calculateGrade_(birthDate) || pick('学年'),
+      address: address,
+      childPhone: normalizePhone_(pick('お子さんの携帯電話', '携帯電話')),
+      likesStrengths: pick('好きなこと', '得意なこと'),
+      dislikesCaution: pick('苦手なこと', '気をつけて'),
+      healthAllergy: pick('健康', 'アレルギー'),
+      otherNotes: pick('その他伝達事項', '伝達事項'),
+      guardianLastName: guardLast,
+      guardianFirstName: guardFirst,
+      guardianName: guardianName,
+      guardianPhone: normalizePhone_(pick('おうちの方の連絡先', '保護者連絡先')),
+      email: email,
+      returnMethod: pick('帰宅方法'),
+      pickup1Name: pick('お迎えに来られる方のお名前①', 'お迎え①'),
+      pickup1Relation: pick('続柄①'),
+      pickup1Phone: normalizePhone_(pick('電話番号①')),
+      pickup2Name: pick('お迎えに来られる方のお名前②', 'お迎え②'),
+      pickup2Relation: pick('続柄②'),
+      pickup2Phone: normalizePhone_(pick('電話番号②')),
+      initialFormSubmittedDate: submittedAt,
+    };
+
+    var sameNameMembers = normChild
+      ? activeMembers.filter(function (m) {
+          return normalizeNameForDuplicate_(m.childName) === normChild;
+        })
+      : [];
+
+    var matched = null;
+    var sameNameHint = '';
+    if (sameNameMembers.length > 0) {
+      for (var i = 0; i < sameNameMembers.length; i++) {
+        var cand = sameNameMembers[i];
+        var candBirth = normalizeDateYmd_(cand.birthDate || '');
+        var sameBirth = !birthDate || !candBirth || birthDate === candBirth;
+        var sameGuard =
+          !guardianName ||
+          !cand.guardianName ||
+          normalizeNameForDuplicate_(cand.guardianName) === normalizeNameForDuplicate_(guardianName);
+        var sameEmail = Boolean(email && cand.email && email.toLowerCase() === String(cand.email).toLowerCase());
+        if (sameBirth || sameGuard || sameEmail) {
+          matched = cand;
+          break;
+        }
+      }
+      if (!matched) {
+        sameNameHint = '同姓同名の既存会員あり（' + sameNameMembers[0].memberNo + '）';
+      }
+    } else if (birthDate && email) {
+      var byBirthEmail = activeMembers.filter(function (m) {
+        return (
+          normalizeDateYmd_(m.birthDate || '') === birthDate &&
+          String(m.email || '').toLowerCase() === email.toLowerCase()
+        );
+      });
+      if (byBirthEmail.length === 1) {
+        matched = byBirthEmail[0];
+      }
+    }
+
+    var responseKey = (normChild || email) + '|' + submittedAt;
+    if (matched) {
+      matchedMemberNos[matched.memberNo] = true;
+      latestUpdateByMemberNo[matched.memberNo] = {
+        responseKey: responseKey,
+        submittedAt: submittedAt,
+        existingMember: matched,
+        parsedData: parsedData,
+      };
+    } else {
+      var dedupeKey = (normChild || email) + '|' + (birthDate || '');
+      latestNewByKey[dedupeKey] = {
+        responseKey: responseKey,
+        submittedAt: submittedAt,
+        childName: childName || email,
+        furigana: furigana,
+        birthDate: birthDate,
+        guardianName: guardianName,
+        schoolName: matchedSchool,
+        email: email,
+        sameNameHint: sameNameHint,
+        memberData: parsedData,
+      };
+    }
+  });
+
+  var newCandidates = Object.keys(latestNewByKey).map(function (k) {
+    return latestNewByKey[k];
+  });
+  var updateCandidates = [];
+  var upToDateCount = 0;
+
+  Object.keys(latestUpdateByMemberNo).forEach(function (mno) {
+    var item = latestUpdateByMemberNo[mno];
+    var existing = item.existingMember;
+    var parsed = item.parsedData;
+    var diffs = [];
+    var merged = Object.assign({}, existing);
+
+    DIFF_FIELDS.forEach(function (pair) {
+      var field = pair[0];
+      var label = pair[1];
+      var rawAfter = String(parsed[field] || '').trim();
+      if (!rawAfter) return;
+      var rawBefore = String(existing[field] || '').trim();
+      if (normCmp_(field, rawBefore) !== normCmp_(field, rawAfter)) {
+        diffs.push({
+          field: field,
+          label: label,
+          before: rawBefore,
+          after: rawAfter,
+        });
+        merged[field] = rawAfter;
+        if (field === 'childName') {
+          merged.childLastName = parsed.childLastName;
+          merged.childFirstName = parsed.childFirstName;
+        } else if (field === 'furigana') {
+          merged.furiganaLast = parsed.furiganaLast;
+          merged.furiganaFirst = parsed.furiganaFirst;
+        } else if (field === 'guardianName') {
+          merged.guardianLastName = parsed.guardianLastName;
+          merged.guardianFirstName = parsed.guardianFirstName;
+        } else if (field === 'birthDate' && parsed.grade) {
+          merged.grade = parsed.grade;
+        }
+      }
+    });
+
+    if (diffs.length === 0) {
+      upToDateCount++;
+      return;
+    }
+
+    if (
+      item.submittedAt &&
+      (!existing.initialFormSubmittedDate ||
+        String(item.submittedAt) > String(existing.initialFormSubmittedDate))
+    ) {
+      merged.initialFormSubmittedDate = item.submittedAt;
+    }
+
+    updateCandidates.push({
+      responseKey: item.responseKey,
+      submittedAt: item.submittedAt,
+      memberNo: existing.memberNo,
+      childName: existing.childName || parsed.childName,
+      guardianName: existing.guardianName || parsed.guardianName,
+      existingMember: existing,
+      mergedMember: merged,
+      diffs: diffs,
+    });
+  });
+
+  newCandidates.sort(function (a, b) {
+    return String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+  });
+  updateCandidates.sort(function (a, b) {
+    return String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+  });
+
+  return {
+    ok: true,
+    newCandidates: newCandidates,
+    updateCandidates: updateCandidates,
+    upToDateCount: upToDateCount,
+    totalResponses: entries.length,
+  };
 }
 
 function apiSyncForms_(data) {

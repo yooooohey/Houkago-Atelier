@@ -82,6 +82,46 @@ export interface FormDuplicateAlert {
   }>;
 }
 
+export interface FormFieldDiff {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface FormSyncNewCandidate {
+  responseKey: string;
+  submittedAt: string;
+  childName: string;
+  furigana: string;
+  birthDate: string;
+  guardianName: string;
+  schoolName: string;
+  email: string;
+  sameNameHint?: string;
+  memberData: Partial<MemberProfile>;
+}
+
+export interface FormSyncUpdateCandidate {
+  responseKey: string;
+  submittedAt: string;
+  memberNo: string;
+  childName: string;
+  guardianName: string;
+  existingMember: MemberProfile;
+  mergedMember: MemberProfile;
+  diffs: FormFieldDiff[];
+}
+
+export interface FormPreviewResult {
+  ok: boolean;
+  newCandidates: FormSyncNewCandidate[];
+  updateCandidates: FormSyncUpdateCandidate[];
+  upToDateCount: number;
+  totalResponses: number;
+  needsGasUpdate?: boolean;
+}
+
 export interface SchoolRecord {
   name: string;
   shortName?: string;

@@ -2,17 +2,21 @@ import React, {useMemo, useState} from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   Cake,
   Camera,
   Check,
+  Download,
   Eye,
   FileSpreadsheet,
   Gift,
+  Loader2,
   MapPin,
   Pencil,
   Phone,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -27,22 +31,25 @@ import {DriveMedia} from './DriveMedia';
 import {ImageCropperModal} from './ImageCropperModal';
 import {LongPressSortableList} from './LongPressSortableList';
 import {
+  ApiError,
   addAttendanceRecord,
   addPaymentRecord,
   addTicketRecord,
+  previewGoogleFormResponses,
   reorderMembers,
   saveAttendanceRecord,
   saveMemberProfile,
   savePaymentRecord,
   saveTicketRecord,
   setRecordDeleted,
-  syncGoogleFormResponses,
   uploadDriveMedia,
 } from '../services/apiClient';
 import {
   type AttendanceRecord,
   type ConfirmationRequest,
-  type FormDuplicateAlert,
+  type FormPreviewResult,
+  type FormSyncNewCandidate,
+  type FormSyncUpdateCandidate,
   type MemberGender,
   type MemberProfile,
   type PaymentMethod,
@@ -280,10 +287,15 @@ export const MembersView: React.FC<MembersViewProps> = ({
   );
   const [cropperOpen, setCropperOpen] = useState(false);
 
-  // 同姓同名アラート（フォームから新規取得）
-  const [formDuplicateAlerts, setFormDuplicateAlerts] = useState<FormDuplicateAlert[]>([]);
-  const [selectedDuplicateKeys, setSelectedDuplicateKeys] = useState<string[]>([]);
-  const [forceAddingDuplicates, setForceAddingDuplicates] = useState(false);
+  // Gフォームから取得（新規取得・更新情報プレビューモーダル）
+  const [formPreviewOpen, setFormPreviewOpen] = useState(false);
+  const [formPreviewLoading, setFormPreviewLoading] = useState(false);
+  const [formPreviewError, setFormPreviewError] = useState<string | null>(null);
+  const [formPreviewNeedsGasUpdate, setFormPreviewNeedsGasUpdate] = useState(false);
+  const [formPreviewData, setFormPreviewData] = useState<FormPreviewResult | null>(null);
+  const [formPreviewTab, setFormPreviewTab] = useState<'new' | 'update'>('new');
+  const [importingFormKeys, setImportingFormKeys] = useState<Record<string, boolean>>({});
+  const [importedFormKeys, setImportedFormKeys] = useState<Record<string, boolean>>({});
 
   // School selector states inside editor modal
   const [schoolMunicipalityFilter, setSchoolMunicipalityFilter] = useState<string>('すべて');
@@ -686,47 +698,78 @@ export const MembersView: React.FC<MembersViewProps> = ({
     });
   };
 
-  const handleSyncForms = () => {
-    requestConfirm({
-      title: 'フォームから新規取得を実行しますか？',
-      description:
-        '初回登録フォームの回答を取得し、重複していない新規回答のみ会員名簿に追加します（タイムスタンプは日時型で記録されます）。同姓同名が見つかった場合は追加前にアラートで確認できます。',
-      confirmLabel: '新規取得を実行',
-      onConfirm: async () => {
-        const res = await syncGoogleFormResponses(actorName);
-        await onRefresh();
-        const alerts = res.duplicateAlerts || [];
-        if (alerts.length > 0) {
-          setFormDuplicateAlerts(alerts);
-          setSelectedDuplicateKeys([]);
-          onNotify(
-            `新規追加 ${res.addedCount}件 / 同姓同名 ${alerts.length}件を確認してください`,
-          );
-        } else {
-          onNotify(
-            `フォームから新規取得完了: 新規 ${res.addedCount}件（取込済スキップ ${res.skippedCount ?? 0}件）`,
-          );
-        }
-      },
-    });
+  const loadFormPreview = async () => {
+    setFormPreviewOpen(true);
+    setFormPreviewLoading(true);
+    setFormPreviewError(null);
+    setFormPreviewNeedsGasUpdate(false);
+    setImportedFormKeys({});
+    try {
+      const res = await previewGoogleFormResponses();
+      setFormPreviewData(res);
+      if (res.newCandidates.length > 0) {
+        setFormPreviewTab('new');
+      } else if (res.updateCandidates.length > 0) {
+        setFormPreviewTab('update');
+      } else {
+        setFormPreviewTab('new');
+      }
+    } catch (err) {
+      setFormPreviewData(null);
+      if (err instanceof ApiError) {
+        setFormPreviewError(err.message);
+        setFormPreviewNeedsGasUpdate(Boolean(err.needsGasUpdate));
+      } else {
+        setFormPreviewError(
+          err instanceof Error ? err.message : 'Gフォーム回答の読み込みに失敗しました',
+        );
+      }
+    } finally {
+      setFormPreviewLoading(false);
+    }
   };
 
-  const handleForceAddDuplicates = async () => {
-    if (selectedDuplicateKeys.length === 0) {
-      setFormDuplicateAlerts([]);
-      return;
-    }
-    setForceAddingDuplicates(true);
+  const handleSyncForms = () => {
+    void loadFormPreview();
+  };
+
+  const handleImportNewCandidate = async (item: FormSyncNewCandidate) => {
+    if (importingFormKeys[item.responseKey] || importedFormKeys[item.responseKey]) return;
+    setImportingFormKeys((prev) => ({...prev, [item.responseKey]: true}));
     try {
-      const res = await syncGoogleFormResponses(actorName, selectedDuplicateKeys);
+      const payload: MemberProfile = {
+        ...createEmptyMember(),
+        ...item.memberData,
+        memberNo: '',
+        deleted: false,
+      };
+      const saved = await saveMemberProfile(payload, actorName);
       await onRefresh();
-      setFormDuplicateAlerts([]);
-      setSelectedDuplicateKeys([]);
-      onNotify(`選択した同姓同名 ${res.addedCount}件を新規会員として追加しました`);
+      setImportedFormKeys((prev) => ({...prev, [item.responseKey]: true}));
+      onNotify(
+        `${item.childName} を新規会員（${formatMemberNo3Digit(saved.member.memberNo)}）として取得しました`,
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '追加に失敗しました');
+      onNotify(err instanceof Error ? err.message : '新規取得に失敗しました');
     } finally {
-      setForceAddingDuplicates(false);
+      setImportingFormKeys((prev) => ({...prev, [item.responseKey]: false}));
+    }
+  };
+
+  const handleImportUpdateCandidate = async (item: FormSyncUpdateCandidate) => {
+    if (importingFormKeys[item.responseKey] || importedFormKeys[item.responseKey]) return;
+    setImportingFormKeys((prev) => ({...prev, [item.responseKey]: true}));
+    try {
+      await saveMemberProfile(item.mergedMember, actorName);
+      await onRefresh();
+      setImportedFormKeys((prev) => ({...prev, [item.responseKey]: true}));
+      onNotify(
+        `${item.childName}（${formatMemberNo3Digit(item.memberNo)}）の更新情報を取得しました`,
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '更新情報の取得に失敗しました');
+    } finally {
+      setImportingFormKeys((prev) => ({...prev, [item.responseKey]: false}));
     }
   };
 
@@ -2457,122 +2500,322 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
       {editing && renderEditorModal()}
 
-      {/* 同姓同名アラートモーダル（フォームから新規取得） */}
-      {formDuplicateAlerts.length > 0 && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
-          data-no-swipe="true"
-        >
-          <div className="w-full max-w-2xl max-h-[calc(100dvh-1rem)] flex flex-col rounded-md border border-[#F0BFC5] dark:border-[#6E363E] bg-[#FFF7F9] dark:bg-[#261D21] overflow-hidden">
-            {/* Sticky Top Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] px-3.5 py-2.5 bg-[#FDF0F1] dark:bg-[#3A2024]">
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-[#B93A48] dark:text-[#F2909A] shrink-0" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-[#B93A48] dark:text-[#F2909A] truncate">
-                    同姓同名の回答が見つかりました（{formDuplicateAlerts.length}件）
+      {/* Gフォームから取得モーダル（新規取得・更新情報） */}
+      {formPreviewOpen && (() => {
+        const newList = formPreviewData?.newCandidates || [];
+        const updateList = formPreviewData?.updateCandidates || [];
+        const remainingNewCount = newList.filter((i) => !importedFormKeys[i.responseKey]).length;
+        const remainingUpdateCount = updateList.filter(
+          (i) => !importedFormKeys[i.responseKey],
+        ).length;
+        const anyImporting = Object.values(importingFormKeys).some(Boolean);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4"
+            data-no-swipe="true"
+            onClick={() => {
+              if (!anyImporting) setFormPreviewOpen(false);
+            }}
+          >
+            <div
+              className="w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#261D21] overflow-hidden shadow-lg"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Sticky Top Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[#F1D6DF] dark:border-[#44343C] px-3.5 py-2.5 bg-[#FFF0F4] dark:bg-[#2E2228]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileSpreadsheet className="w-4 h-4 text-[#D45D79] dark:text-[#F29EB2] shrink-0" />
+                  <h2 className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0] truncate">
+                    Gフォームから取得
                   </h2>
-                  <p className="text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
-                    既存の会員と重複する可能性があるため自動追加を保留しました。別人として追加する回答のみチェックしてください。
-                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={formPreviewLoading || anyImporting}
+                    onClick={() => void loadFormPreview()}
+                    title="最新の回答を再読込"
+                    className="min-h-[32px] inline-flex items-center gap-1 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] px-2.5 text-xs font-medium text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34] disabled:opacity-45"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${formPreviewLoading ? 'animate-spin' : ''}`}
+                    />
+                    再読込
+                  </button>
+                  <button
+                    type="button"
+                    disabled={anyImporting}
+                    onClick={() => setFormPreviewOpen(false)}
+                    aria-label="閉じる"
+                    className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] text-[#6E5660] dark:text-[#CBB6BE] hover:text-[#3A2930] dark:hover:text-[#F7EDF0] disabled:opacity-45"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={forceAddingDuplicates}
-                  onClick={() => {
-                    setFormDuplicateAlerts([]);
-                    setSelectedDuplicateKeys([]);
-                  }}
-                  className="min-h-[32px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] px-2.5 text-xs font-medium text-[#3A2930] dark:text-[#F7EDF0]"
-                >
-                  スキップして閉じる
-                </button>
-                <button
-                  type="button"
-                  disabled={forceAddingDuplicates || selectedDuplicateKeys.length === 0}
-                  onClick={handleForceAddDuplicates}
-                  className="min-h-[32px] rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] px-3 text-xs font-semibold text-white disabled:opacity-45"
-                >
-                  {forceAddingDuplicates
-                    ? '追加中...'
-                    : `選択分を新規追加 (${selectedDuplicateKeys.length})`}
-                </button>
-              </div>
-            </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5">
-              {formDuplicateAlerts.map((item) => {
-                const checked = selectedDuplicateKeys.includes(item.responseKey);
-                return (
-                  <label
-                    key={item.responseKey}
-                    className={`block rounded-md border p-3 cursor-pointer transition-colors ${
-                      checked
-                        ? 'border-[#D45D79] bg-[#FDEBF0]/60 dark:border-[#F29EB2] dark:bg-[#3A232B]/60'
-                        : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A]'
+              {/* 2 Tabs: 新規取得 / 更新情報 */}
+              <div className="shrink-0 grid grid-cols-2 border-b border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A]">
+                <button
+                  type="button"
+                  onClick={() => setFormPreviewTab('new')}
+                  className={`py-2.5 px-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+                    formPreviewTab === 'new'
+                      ? 'border-[#D45D79] text-[#B94462] dark:border-[#F29EB2] dark:text-[#F29EB2] bg-[#FFF7F9] dark:bg-[#2A1E24]'
+                      : 'border-transparent text-[#6E5660] dark:text-[#CBB6BE] hover:text-[#3A2930] dark:hover:text-[#F7EDF0]'
+                  }`}
+                >
+                  <span>新規取得</span>
+                  <span
+                    className={`font-mono-num text-[11px] px-1.5 py-0.5 rounded ${
+                      remainingNewCount > 0
+                        ? 'bg-[#D45D79] text-white dark:bg-[#C85A75]'
+                        : 'bg-[#F1E2E7] text-[#6E5660] dark:bg-[#3A2D33] dark:text-[#A48E96]'
                     }`}
                   >
-                    <div className="flex items-start gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedDuplicateKeys((prev) => [...prev, item.responseKey]);
-                          } else {
-                            setSelectedDuplicateKeys((prev) =>
-                              prev.filter((k) => k !== item.responseKey),
-                            );
-                          }
-                        }}
-                        className="mt-1 w-4 h-4 accent-[#D45D79] shrink-0"
-                      />
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
-                            {item.childName}
-                            {item.furigana && (
-                              <span className="ml-1.5 text-xs font-normal text-[#6E5660] dark:text-[#CBB6BE]">
-                                ({item.furigana})
+                    {remainingNewCount}件
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormPreviewTab('update')}
+                  className={`py-2.5 px-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+                    formPreviewTab === 'update'
+                      ? 'border-[#D45D79] text-[#B94462] dark:border-[#F29EB2] dark:text-[#F29EB2] bg-[#FFF7F9] dark:bg-[#2A1E24]'
+                      : 'border-transparent text-[#6E5660] dark:text-[#CBB6BE] hover:text-[#3A2930] dark:hover:text-[#F7EDF0]'
+                  }`}
+                >
+                  <span>更新情報</span>
+                  <span
+                    className={`font-mono-num text-[11px] px-1.5 py-0.5 rounded ${
+                      remainingUpdateCount > 0
+                        ? 'bg-[#D45D79] text-white dark:bg-[#C85A75]'
+                        : 'bg-[#F1E2E7] text-[#6E5660] dark:bg-[#3A2D33] dark:text-[#A48E96]'
+                    }`}
+                  >
+                    {remainingUpdateCount}件
+                  </span>
+                </button>
+              </div>
+
+              {/* Content */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5">
+                {formPreviewLoading ? (
+                  <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-[#6E5660] dark:text-[#CBB6BE]">
+                    <Loader2 className="w-5 h-5 animate-spin text-[#D45D79] dark:text-[#F29EB2]" />
+                    <span>Gフォームの回答を確認中...</span>
+                  </div>
+                ) : formPreviewError ? (
+                  <div className="rounded-md border border-[#F0BFC5] dark:border-[#6E363E] bg-[#FDF0F1] dark:bg-[#3A2024] p-3.5 space-y-1.5">
+                    <div className="flex items-start gap-2 text-xs font-semibold text-[#B93A48] dark:text-[#F2909A]">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{formPreviewError}</span>
+                    </div>
+                    {formPreviewNeedsGasUpdate && (
+                      <p className="pl-6 text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
+                        設定画面のGASコードを最新版（v16）に更新して再デプロイしたあと、「再読込」を押してください。
+                      </p>
+                    )}
+                  </div>
+                ) : formPreviewTab === 'new' ? (
+                  newList.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-[#6E5660] dark:text-[#CBB6BE]">
+                      新規取得の候補はありません
+                    </div>
+                  ) : (
+                    newList.map((item) => {
+                      const isImporting = Boolean(importingFormKeys[item.responseKey]);
+                      const isImported = Boolean(importedFormKeys[item.responseKey]);
+                      return (
+                        <div
+                          key={item.responseKey}
+                          className={`rounded-md border p-3 transition-colors ${
+                            isImported
+                              ? 'border-[#BFE3D5] dark:border-[#2C5B4B] bg-[#F2FAF6] dark:bg-[#1B2C26]'
+                              : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <span className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
+                                  {item.childName}
+                                </span>
+                                {item.furigana && (
+                                  <span className="text-xs text-[#6E5660] dark:text-[#CBB6BE]">
+                                    ({item.furigana})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[#6E5660] dark:text-[#CBB6BE] flex flex-wrap gap-x-3 gap-y-0.5">
+                                {item.guardianName && <span>保護者: {item.guardianName}</span>}
+                                {item.schoolName && <span>学校: {item.schoolName}</span>}
+                                {item.birthDate && (
+                                  <span className="font-mono-num">
+                                    生年月日: {formatDateMdW(item.birthDate)}
+                                  </span>
+                                )}
+                                {item.submittedAt && (
+                                  <span className="font-mono-num text-[#8C727D] dark:text-[#A48E96]">
+                                    回答: {formatDateTimeMdW(item.submittedAt)}
+                                  </span>
+                                )}
+                              </div>
+                              {item.sameNameHint && (
+                                <div className="inline-flex items-center gap-1 rounded bg-[#FDF0F1] dark:bg-[#3A2024] px-2 py-0.5 text-[11px] font-medium text-[#B93A48] dark:text-[#F2909A]">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>{item.sameNameHint}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="shrink-0">
+                              {isImported ? (
+                                <span className="min-h-[34px] inline-flex items-center gap-1 rounded border border-[#9FD7C1] dark:border-[#2E6B55] bg-[#E6F6EF] dark:bg-[#1E3B30] px-3 text-xs font-semibold text-[#1E7A5A] dark:text-[#6EE0B4]">
+                                  <Check className="w-3.5 h-3.5" />
+                                  取得済
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isImporting}
+                                  onClick={() => void handleImportNewCandidate(item)}
+                                  className="min-h-[34px] inline-flex items-center gap-1 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#B24963] px-3.5 text-xs font-semibold text-white disabled:opacity-50"
+                                >
+                                  {isImporting ? (
+                                    <>
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      取得中...
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Download className="w-3.5 h-3.5" />
+                                      取得
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )
+                ) : updateList.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#6E5660] dark:text-[#CBB6BE]">
+                    更新情報のある会員はありません
+                  </div>
+                ) : (
+                  updateList.map((item) => {
+                    const isImporting = Boolean(importingFormKeys[item.responseKey]);
+                    const isImported = Boolean(importedFormKeys[item.responseKey]);
+                    return (
+                      <div
+                        key={item.responseKey}
+                        className={`rounded-md border p-3 space-y-2.5 transition-colors ${
+                          isImported
+                            ? 'border-[#BFE3D5] dark:border-[#2C5B4B] bg-[#F2FAF6] dark:bg-[#1B2C26]'
+                            : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="font-mono-num text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#FCEEF2] dark:bg-[#35262D] text-[#B94462] dark:text-[#F29EB2]">
+                                {formatMemberNo3Digit(item.memberNo)}
                               </span>
+                              <span className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0]">
+                                {item.childName}
+                              </span>
+                              {item.submittedAt && (
+                                <span className="font-mono-num text-[11px] text-[#8C727D] dark:text-[#A48E96]">
+                                  回答: {formatDateTimeMdW(item.submittedAt)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0">
+                            {isImported ? (
+                              <span className="min-h-[34px] inline-flex items-center gap-1 rounded border border-[#9FD7C1] dark:border-[#2E6B55] bg-[#E6F6EF] dark:bg-[#1E3B30] px-3 text-xs font-semibold text-[#1E7A5A] dark:text-[#6EE0B4]">
+                                <Check className="w-3.5 h-3.5" />
+                                取得済
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isImporting}
+                                onClick={() => void handleImportUpdateCandidate(item)}
+                                className="min-h-[34px] inline-flex items-center gap-1 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#B24963] px-3.5 text-xs font-semibold text-white disabled:opacity-50"
+                              >
+                                {isImporting ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    取得中...
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download className="w-3.5 h-3.5" />
+                                    取得
+                                  </>
+                                )}
+                              </button>
                             )}
                           </div>
-                          <span className="font-mono-num text-[11px] text-[#8C727D] dark:text-[#A48E96]">
-                            送信日時: {item.submittedAt ? formatDateTimeMdW(item.submittedAt) : '—'}
-                          </span>
                         </div>
-                        <div className="text-xs text-[#6E5660] dark:text-[#CBB6BE] flex flex-wrap gap-x-3 gap-y-0.5">
-                          <span>生年月日: {item.birthDate ? formatDateMdW(item.birthDate) : '—'}</span>
-                          <span>保護者: {item.guardianName || '—'}</span>
-                          <span>学校: {item.schoolName || '—'}</span>
-                        </div>
-                        <div className="rounded bg-[#FCEEF2]/80 dark:bg-[#2C2126] px-2.5 py-1.5 text-[11px] text-[#6E5660] dark:text-[#CBB6BE] space-y-0.5">
-                          <div className="font-semibold text-[#B94462] dark:text-[#F29EB2]">
-                            既存の同姓同名会員:
-                          </div>
-                          {item.existingMembers.map((em) => (
-                            <div key={em.memberNo} className="font-mono-num">
-                              ・会員番号 {em.memberNo} / {em.childName}（生年月日:{' '}
-                              {em.birthDate ? formatDateMdW(em.birthDate) : '—'} / 保護者:{' '}
-                              {em.guardianName || '—'} / 提出:{' '}
-                              {em.initialFormSubmittedDate
-                                ? formatDateTimeMdW(em.initialFormSubmittedDate)
-                                : '—'}
-                              ）
+
+                        {/* 更新前 → 更新後 差分一覧 */}
+                        <div className="rounded border border-[#F1D6DF] dark:border-[#3D2E35] bg-[#FFF9FB] dark:bg-[#261D21] divide-y divide-[#F1D6DF]/70 dark:divide-[#3D2E35]">
+                          {item.diffs.map((diff) => (
+                            <div key={diff.field} className="px-2.5 py-2 space-y-1">
+                              <div className="text-[11px] font-semibold text-[#6E5660] dark:text-[#CBB6BE]">
+                                {diff.label}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-start sm:items-center gap-1.5 text-xs">
+                                <div className="rounded bg-[#F6ECEF] dark:bg-[#31252B] px-2 py-1 text-[#6E5660] dark:text-[#B9A4AC] break-words">
+                                  <span className="mr-1.5 text-[10px] font-semibold text-[#8C727D] dark:text-[#9A858E]">
+                                    更新前
+                                  </span>
+                                  <span>{diff.before || '（未設定）'}</span>
+                                </div>
+                                <ArrowRight className="w-3.5 h-3.5 text-[#D45D79] dark:text-[#F29EB2] hidden sm:block shrink-0" />
+                                <div className="rounded bg-[#FCEAF0] dark:bg-[#3D242E] px-2 py-1 font-medium text-[#3A2930] dark:text-[#F7EDF0] break-words">
+                                  <span className="mr-1.5 text-[10px] font-semibold text-[#B94462] dark:text-[#F29EB2]">
+                                    更新後
+                                  </span>
+                                  <span>{diff.after || '（未設定）'}</span>
+                                </div>
+                              </div>
                             </div>
                           ))}
                         </div>
                       </div>
-                    </div>
-                  </label>
-                );
-              })}
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Sticky Footer */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-t border-[#F1D6DF] dark:border-[#44343C] px-3.5 py-2.5 bg-[#FFF0F4] dark:bg-[#2E2228]">
+                <span className="text-[11px] text-[#6E5660] dark:text-[#CBB6BE] font-mono-num">
+                  {formPreviewData
+                    ? `変更なし（最新）: ${formPreviewData.upToDateCount}件 / 全回答: ${formPreviewData.totalResponses}件`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  disabled={anyImporting}
+                  onClick={() => setFormPreviewOpen(false)}
+                  className="min-h-[32px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#32262C] px-3 text-xs font-medium text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#3C2D34] disabled:opacity-45"
+                >
+                  閉じる
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <ImageCropperModal
         open={cropperOpen}
