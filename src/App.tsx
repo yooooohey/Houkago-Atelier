@@ -100,7 +100,11 @@ export default function App() {
   });
   const [versionNum, setVersionNum] = useState<number>(() => {
     const saved = Number(localStorage.getItem(STORAGE_VERSION_KEY));
-    return Number.isFinite(saved) && saved >= BASE_VERSION ? saved : BASE_VERSION;
+    if (Number.isFinite(saved) && saved >= BASE_VERSION) {
+      return saved;
+    }
+    localStorage.setItem(STORAGE_VERSION_KEY, BASE_VERSION.toFixed(1));
+    return BASE_VERSION;
   });
 
   // Device Auth + Google Workspace Auth State

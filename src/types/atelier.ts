@@ -1,5 +1,6 @@
 export const APP_NAME = 'アトリエさんα';
-export const BASE_VERSION = 0.1;
+// アプリ変更ごとに 0.1 刻みで更新
+export const BASE_VERSION = 0.2;
 export const VERSION_STEP = 0.1;
 
 export type ThemeMode = 'light' | 'dark';

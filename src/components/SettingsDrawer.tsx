@@ -200,7 +200,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         aria-hidden="true"
       />
       <aside
-        className="fixed top-0 right-0 bottom-0 z-50 w-full max-w-sm border-l border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#1C1518] flex flex-col"
+        className="fixed top-0 left-0 bottom-0 z-50 w-full max-w-sm border-r border-[#F1D6DF] dark:border-[#44343C] bg-[#FFF7F9] dark:bg-[#1C1518] flex flex-col shadow-lg"
         role="dialog"
         aria-modal="true"
         aria-label="設定メニュー"
