@@ -80,17 +80,35 @@ jobs:
             fi
           done
 
-      - name: Setup SSH key
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.SAKURA_SSH_PRIVATE_KEY }}
-
-      - name: Add Sakura host to known_hosts
+      - name: Prepare and validate SSH private key
         env:
           SAKURA_HOST: ${{ secrets.SAKURA_HOST }}
+          SAKURA_SSH_PRIVATE_KEY: ${{ secrets.SAKURA_SSH_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
+          # Windows の CRLF 改行や末尾改行抜けを自動補正して保存
+          printf '%s\n' "$SAKURA_SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          FIRST_LINE="$(head -n 1 ~/.ssh/id_deploy)"
+          if echo "$FIRST_LINE" | grep -qE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-)'; then
+            echo "::error::SAKURA_SSH_PRIVATE_KEY に「公開鍵（.pub）」が設定されています。「-----BEGIN OPENSSH PRIVATE KEY-----」で始まる秘密鍵の全文を設定してください。"
+            exit 1
+          fi
+          if echo "$FIRST_LINE" | grep -q '^PuTTY-User-Key-File'; then
+            echo "::error::PuTTY形式（.ppk）の鍵が設定されています。OpenSSH形式の秘密鍵を設定してください。"
+            exit 1
+          fi
+          if ! grep -q 'BEGIN .*PRIVATE KEY' ~/.ssh/id_deploy || ! grep -q 'END .*PRIVATE KEY' ~/.ssh/id_deploy; then
+            echo "::error::SAKURA_SSH_PRIVATE_KEY の形式が不正です。「-----BEGIN ... PRIVATE KEY-----」から「-----END ... PRIVATE KEY-----」まで全文を含めて設定してください。"
+            exit 1
+          fi
+          if ! ssh-keygen -y -P "" -f ~/.ssh/id_deploy >/dev/null 2>&1; then
+            echo "::error::秘密鍵を読み込めませんでした（パスフレーズ付き、またはコピー時の改行崩れの可能性があります）。パスフレーズなし（ssh-keygen -t ed25519 -N \"\"）で作成した秘密鍵を設定してください。"
+            exit 1
+          fi
+
           ssh-keyscan -H "$SAKURA_HOST" >> ~/.ssh/known_hosts
 
       - name: Deploy dist/ to Sakura Server via rsync over SSH
@@ -99,7 +117,12 @@ jobs:
           SAKURA_USER: ${{ secrets.SAKURA_USER }}
           SAKURA_REMOTE_DIR: ${{ secrets.SAKURA_REMOTE_DIR }}
         run: |
-          ssh "${SAKURA_USER}@${SAKURA_HOST}" "mkdir -p '${SAKURA_REMOTE_DIR}'"
+          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "mkdir -p '${SAKURA_REMOTE_DIR}'"
           rsync -avz --delete --checksum \
+            -e "ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes" \
             dist/ \
             "${SAKURA_USER}@${SAKURA_HOST}:${SAKURA_REMOTE_DIR}/"
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy
