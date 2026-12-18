@@ -36,6 +36,7 @@ import type {
   FormPreviewResult,
   FormSyncNewCandidate,
   FormSyncUpdateCandidate,
+  MemberNoCascadeSummary,
   MemberProfile,
   PaymentRecord,
   ScheduleSession,
@@ -2982,7 +2983,12 @@ async function startServer() {
 
     if (auth.mode === 'gas') {
       try {
-        const result = await callGasBackend<{ok: boolean; member: MemberProfile; cascaded?: boolean}>(
+        const result = await callGasBackend<{
+          ok: boolean;
+          member: MemberProfile;
+          cascaded?: boolean;
+          cascadeSummary?: MemberNoCascadeSummary;
+        }>(
           auth.gasUrl,
           'saveMember',
           {
@@ -2998,10 +3004,12 @@ async function startServer() {
             newSchoolMunicipality: newSchoolInfo?.municipality || '',
           },
         );
+        invalidateWorkspaceCaches({snapshot: true});
         res.json({
           ok: true,
           member: normalizeMemberObject(result.member),
           cascaded: Boolean(result.cascaded),
+          cascadeSummary: result.cascadeSummary,
         });
       } catch (err) {
         const e = err as GasSyncError;
@@ -3088,16 +3096,20 @@ async function startServer() {
         list.push(record);
       }
 
+      let familyUpdatedCount = 0;
       if (isMemberNoRenamed) {
         // Cascade rename inside all members' familyMemberNos
         for (let i = 0; i < list.length; i++) {
           if (i === existingIdx) continue;
           const fam = parseStringList(list[i].familyMemberNos);
           if (fam.some((x) => normalizeMemberIdMatch(x, previousNo))) {
+            familyUpdatedCount += 1;
             list[i] = {
               ...list[i],
-              familyMemberNos: fam.map((x) =>
-                normalizeMemberIdMatch(x, previousNo) ? assignedNo : x,
+              familyMemberNos: parseStringList(
+                fam.map((x) =>
+                  normalizeMemberIdMatch(x, previousNo) ? assignedNo : formatMemberNo3Digit(x) || x,
+                ),
               ),
             };
           }
@@ -3105,7 +3117,10 @@ async function startServer() {
       }
 
       if (!isMemberSession) {
-        syncReciprocalFamilyLinks(list, record.memberNo, prevFamilyNos, record.familyMemberNos);
+        const cleanedPrevFamilyNos = prevFamilyNos.filter(
+          (no) => !previousNo || !normalizeMemberIdMatch(no, previousNo),
+        );
+        syncReciprocalFamilyLinks(list, record.memberNo, cleanedPrevFamilyNos, record.familyMemberNos);
       }
 
       await clearAndWriteSheet(
@@ -3115,22 +3130,31 @@ async function startServer() {
         accessToken,
       );
 
-      // Cascade memberNo rename to linked sheets (入金一覧, 券売一覧, 参加履歴, マスタ:スタッフ)
+      // Cascade memberNo rename to all linked sheets (入金一覧, 券売一覧, 参加履歴, その他会員番号列, マスタ:スタッフ)
+      let cascadeSummary: MemberNoCascadeSummary | undefined;
       if (isMemberNoRenamed) {
+        cascadeSummary = {
+          familyMembers: familyUpdatedCount,
+          payments: 0,
+          tickets: 0,
+          attendances: 0,
+          staff: 0,
+          otherSheets: 0,
+        };
         try {
           const memberTitles = await getSheetTitles(SERVER_CONFIG.memberSpreadsheetId, accessToken);
-          const payTabForCascade = findOptionalSheetTitleByAliases(
-            memberTitles,
-            PAYMENT_SHEET_TITLE,
-            PAYMENT_SHEET_LEGACY_TITLES,
-          );
-          if (payTabForCascade) {
-            const pRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, payTabForCascade, accessToken);
+          const processedMemberTabs = new Set<string>([tab]);
+
+          for (const payCandidate of [PAYMENT_SHEET_TITLE, ...PAYMENT_SHEET_LEGACY_TITLES]) {
+            if (processedMemberTabs.has(payCandidate) || !memberTitles.includes(payCandidate)) continue;
+            processedMemberTabs.add(payCandidate);
+            const pRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, payCandidate, accessToken);
             const pays = parsePaymentRows(pRows);
             let changed = false;
             const nextPays = pays.map((p) => {
               if (normalizeMemberIdMatch(p.memberNo, previousNo)) {
                 changed = true;
+                cascadeSummary!.payments += 1;
                 return {...p, memberNo: assignedNo};
               }
               return p;
@@ -3138,24 +3162,23 @@ async function startServer() {
             if (changed) {
               await clearAndWriteSheet(
                 SERVER_CONFIG.memberSpreadsheetId,
-                payTabForCascade,
+                payCandidate,
                 [PAYMENT_HEADERS, ...nextPays.map(paymentToRow)],
                 accessToken,
               );
             }
           }
-          const tktTabForCascade = findOptionalSheetTitleByAliases(
-            memberTitles,
-            TICKET_SHEET_TITLE,
-            TICKET_SHEET_LEGACY_TITLES,
-          );
-          if (tktTabForCascade) {
-            const tRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, tktTabForCascade, accessToken);
+
+          for (const tktCandidate of [TICKET_SHEET_TITLE, ...TICKET_SHEET_LEGACY_TITLES]) {
+            if (processedMemberTabs.has(tktCandidate) || !memberTitles.includes(tktCandidate)) continue;
+            processedMemberTabs.add(tktCandidate);
+            const tRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, tktCandidate, accessToken);
             const tkts = parseTicketRows(tRows);
             let changed = false;
             const nextTkts = tkts.map((t) => {
               if (normalizeMemberIdMatch(t.memberNo, previousNo)) {
                 changed = true;
+                cascadeSummary!.tickets += 1;
                 return {...t, memberNo: assignedNo};
               }
               return t;
@@ -3163,19 +3186,23 @@ async function startServer() {
             if (changed) {
               await clearAndWriteSheet(
                 SERVER_CONFIG.memberSpreadsheetId,
-                tktTabForCascade,
+                tktCandidate,
                 [TICKET_HEADERS, ...nextTkts.map(ticketToRow)],
                 accessToken,
               );
             }
           }
-          if (memberTitles.includes('参加履歴')) {
-            const aRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, '参加履歴', accessToken);
+
+          for (const attCandidate of ['参加履歴', '出席履歴']) {
+            if (processedMemberTabs.has(attCandidate) || !memberTitles.includes(attCandidate)) continue;
+            processedMemberTabs.add(attCandidate);
+            const aRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, attCandidate, accessToken);
             const atts = parseAttendanceRows(aRows);
             let changed = false;
             const nextAtts = atts.map((a) => {
               if (normalizeMemberIdMatch(a.memberNo, previousNo)) {
                 changed = true;
+                cascadeSummary!.attendances += 1;
                 return {...a, memberNo: assignedNo};
               }
               return a;
@@ -3183,18 +3210,51 @@ async function startServer() {
             if (changed) {
               await clearAndWriteSheet(
                 SERVER_CONFIG.memberSpreadsheetId,
-                '参加履歴',
+                attCandidate,
                 [ATTENDANCE_HEADERS, ...nextAtts.map(attendanceToRow)],
                 accessToken,
               );
             }
           }
+
+          // Safety net: cascade any additional tab in the member spreadsheet with a 「会員番号」 column
+          for (const otherTab of memberTitles) {
+            if (processedMemberTabs.has(otherTab)) continue;
+            const otherRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, otherTab, accessToken);
+            if (otherRows.length <= 1) continue;
+            const hMap = buildHeaderIndexMap(otherRows[0]);
+            const colIdx = hMap.get('会員番号');
+            if (colIdx === undefined) continue;
+            let changed = false;
+            const nextRows = otherRows.map((r, rIdx) => {
+              if (rIdx === 0) return r;
+              if (normalizeMemberIdMatch(String(r[colIdx] ?? ''), previousNo)) {
+                changed = true;
+                cascadeSummary!.otherSheets += 1;
+                const copy = [...r];
+                copy[colIdx] = toSheetMemberNoCell(assignedNo);
+                return copy;
+              }
+              return r;
+            });
+            if (changed) {
+              await clearAndWriteSheet(
+                SERVER_CONFIG.memberSpreadsheetId,
+                otherTab,
+                nextRows,
+                accessToken,
+              );
+            }
+          }
+
           const masterTitles = await getSheetTitles(SERVER_CONFIG.staffSpreadsheetId, accessToken);
           const stTab = masterTitles.includes('スタッフ')
             ? 'スタッフ'
             : masterTitles.includes('スタッフマスタ')
               ? 'スタッフマスタ'
-              : null;
+              : masterTitles.includes('スタッフ一覧')
+                ? 'スタッフ一覧'
+                : masterTitles.find((t) => t !== '学校' && t !== 'チケット' && t !== 'チケットマスタ') || null;
           if (stTab) {
             const stRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, stTab, accessToken);
             const stList = parseStaffRowsInternal(stRows);
@@ -3202,10 +3262,13 @@ async function startServer() {
             const nextSt = stList.map((st) => {
               if (st.memberNos.some((no) => normalizeMemberIdMatch(no, previousNo))) {
                 changed = true;
+                cascadeSummary!.staff += 1;
                 return {
                   ...st,
-                  memberNos: st.memberNos.map((no) =>
-                    normalizeMemberIdMatch(no, previousNo) ? assignedNo : no,
+                  memberNos: parseStringList(
+                    st.memberNos.map((no) =>
+                      normalizeMemberIdMatch(no, previousNo) ? assignedNo : formatMemberNo3Digit(no) || no,
+                    ),
                   ),
                 };
               }
@@ -3225,6 +3288,17 @@ async function startServer() {
         }
       }
 
+      const cascadeParts: string[] = [];
+      if (cascadeSummary) {
+        if (cascadeSummary.familyMembers > 0) cascadeParts.push(`家族:${cascadeSummary.familyMembers}`);
+        if (cascadeSummary.payments > 0) cascadeParts.push(`入金:${cascadeSummary.payments}`);
+        if (cascadeSummary.tickets > 0) cascadeParts.push(`チケット:${cascadeSummary.tickets}`);
+        if (cascadeSummary.attendances > 0) cascadeParts.push(`参加:${cascadeSummary.attendances}`);
+        if (cascadeSummary.staff > 0) cascadeParts.push(`スタッフ:${cascadeSummary.staff}`);
+        if (cascadeSummary.otherSheets > 0) cascadeParts.push(`その他:${cascadeSummary.otherSheets}`);
+      }
+      const cascadeLogSuffix = cascadeParts.length > 0 ? `（連動更新: ${cascadeParts.join(' / ')}）` : '';
+
       await recordWorkspaceLog(
         accessToken,
         actor,
@@ -3235,7 +3309,7 @@ async function startServer() {
             ? 'プロフィール更新'
             : '新規会員登録',
         isMemberNoRenamed
-          ? `${previousNo} → ${record.memberNo} ${record.childName}`
+          ? `${previousNo} → ${record.memberNo} ${record.childName}${cascadeLogSuffix}`
           : `${record.memberNo} ${record.childName}`,
       );
 
@@ -3270,7 +3344,13 @@ async function startServer() {
         }
       }
 
-      res.json({ok: true, member: memberInternalToPublic(record), cascaded: isMemberNoRenamed});
+      invalidateWorkspaceCaches({snapshot: true});
+      res.json({
+        ok: true,
+        member: memberInternalToPublic(record),
+        cascaded: isMemberNoRenamed,
+        cascadeSummary,
+      });
     } catch (err: unknown) {
       const e = err as {status?: number; message?: string};
       res.status(e.status || 500).json({error: e.message || '会員情報の保存に失敗しました'});
@@ -4355,7 +4435,7 @@ async function startServer() {
         }
         descLines.push(`メモ: ${session.memo || ''}`);
         const eventBody = {
-          summary: `アトリエさんα 開催 (${session.participants.length}/${session.capacity}名)`,
+          summary: `放課後アトリエ 開催 (${session.participants.length}/${session.capacity}名)`,
           description: descLines.join('\n'),
           start: {dateTime: startIso, timeZone: 'Asia/Tokyo'},
           end: {dateTime: endIso, timeZone: 'Asia/Tokyo'},

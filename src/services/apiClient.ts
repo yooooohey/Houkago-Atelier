@@ -179,7 +179,19 @@ export const saveMemberProfile = (
   previousMemberNo?: string,
   password?: string,
 ) =>
-  requestJson<{ok: boolean; member: MemberProfile; cascaded?: boolean}>(
+  requestJson<{
+    ok: boolean;
+    member: MemberProfile;
+    cascaded?: boolean;
+    cascadeSummary?: {
+      familyMembers: number;
+      payments: number;
+      tickets: number;
+      attendances: number;
+      staff: number;
+      otherSheets: number;
+    };
+  }>(
     '/api/workspace/members/save',
     {
       method: 'POST',

@@ -953,6 +953,7 @@ export function normalizeMemberIdMatch(input: string, candidate: string): boolea
   const toHalf = (v: string) =>
     String(v || '')
       .trim()
+      .replace(/^'+/, '')
       .replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
       .replace(/[ー―‐−]/g, '-')
       .toUpperCase();
@@ -960,8 +961,8 @@ export function normalizeMemberIdMatch(input: string, candidate: string): boolea
   const b = toHalf(candidate);
   if (!a || !b) return false;
   if (a === b) return true;
-  const digitsA = a.replace(/^AT-?/i, '');
-  const digitsB = b.replace(/^AT-?/i, '');
+  const digitsA = a.replace(/^(?:AT|MEM|M)-?/i, '');
+  const digitsB = b.replace(/^(?:AT|MEM|M)-?/i, '');
   if (/^\d+$/.test(digitsA) && /^\d+$/.test(digitsB)) {
     return Number(digitsA) === Number(digitsB);
   }

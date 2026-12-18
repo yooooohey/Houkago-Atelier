@@ -105,7 +105,7 @@ export const DriveMedia: React.FC<DriveMediaProps> = ({
         aria-label={alt}
       >
         {fallbackKind === 'avatar' ? (
-          <User className="w-5 h-5" />
+          <User className="w-[60%] h-[60%] max-w-5 max-h-5" />
         ) : fallbackKind === 'video' || isVideo ? (
           <Film className="w-6 h-6" />
         ) : (

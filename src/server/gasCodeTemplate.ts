@@ -43,7 +43,7 @@ export function buildGasSourceCode(config: {
  * 2. 「デプロイを管理」→鉛筆アイコン→「新バージョン」で再デプロイしてください。
  */
 
-const GAS_BACKEND_VERSION = 21;
+const GAS_BACKEND_VERSION = 23;
 
 /**
  * 権限承認用（コード更新後に1回だけエディタから実行してください）
@@ -936,12 +936,12 @@ function parseStringList_(raw) {
 }
 
 function normalizeMemberNoMatch_(a, b) {
-  var na = normalizeHalfWidthId_(a).toUpperCase();
-  var nb = normalizeHalfWidthId_(b).toUpperCase();
+  var na = normalizeHalfWidthId_(String(a == null ? '' : a).replace(/^'+/, '')).toUpperCase();
+  var nb = normalizeHalfWidthId_(String(b == null ? '' : b).replace(/^'+/, '')).toUpperCase();
   if (!na || !nb) return false;
   if (na === nb) return true;
-  var da = na.replace(/^AT-?/i, '');
-  var db = nb.replace(/^AT-?/i, '');
+  var da = na.replace(/^(?:AT|MEM|M)-?/i, '');
+  var db = nb.replace(/^(?:AT|MEM|M)-?/i, '');
   if (/^\\d+$/.test(da) && /^\\d+$/.test(db)) {
     return Number(da) === Number(db);
   }
@@ -1958,54 +1958,103 @@ function apiGetSnapshot_() {
   };
 }
 
-function cascadeMemberNoChange_(mSs, oldNo, newNo) {
+function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetName) {
+  var summary = {
+    familyMembers: Number(familyCount || 0),
+    payments: 0,
+    tickets: 0,
+    attendances: 0,
+    staff: 0,
+    otherSheets: 0,
+  };
   var oldFmt = formatMemberNo3Digit_(oldNo);
   var newFmt = formatMemberNo3Digit_(newNo);
-  if (!oldFmt || !newFmt || normalizeMemberNoMatch_(oldFmt, newFmt)) return;
+  if (!oldFmt || !newFmt || normalizeMemberNoMatch_(oldFmt, newFmt)) return summary;
 
-  var paySheet = findOptionalSheetByAliases_(mSs, PAYMENT_SHEET_NAME, PAYMENT_SHEET_LEGACY_NAMES);
-  if (paySheet) {
+  var processedSheetNames = {};
+  if (memberSheetName) processedSheetNames[memberSheetName] = true;
+
+  var paymentCandidates = [PAYMENT_SHEET_NAME].concat(PAYMENT_SHEET_LEGACY_NAMES);
+  paymentCandidates.forEach(function (sheetName) {
+    if (processedSheetNames[sheetName]) return;
+    var paySheet = mSs.getSheetByName(sheetName);
+    if (!paySheet) return;
+    processedSheetNames[sheetName] = true;
     var pays = parsePaymentRows_(readDisplayRows_(paySheet));
     var payChanged = false;
     pays.forEach(function (p) {
       if (normalizeMemberNoMatch_(p.memberNo, oldFmt)) {
         p.memberNo = newFmt;
         payChanged = true;
+        summary.payments += 1;
       }
     });
     if (payChanged) {
       writeAllRows_(paySheet, [HEADERS.PAYMENT].concat(pays.map(paymentToRow_)));
     }
-  }
+  });
 
-  var tktSheet = findOptionalSheetByAliases_(mSs, TICKET_SHEET_NAME, TICKET_SHEET_LEGACY_NAMES);
-  if (tktSheet) {
+  var ticketCandidates = [TICKET_SHEET_NAME].concat(TICKET_SHEET_LEGACY_NAMES);
+  ticketCandidates.forEach(function (sheetName) {
+    if (processedSheetNames[sheetName]) return;
+    var tktSheet = mSs.getSheetByName(sheetName);
+    if (!tktSheet) return;
+    processedSheetNames[sheetName] = true;
     var tkts = parseTicketRows_(readDisplayRows_(tktSheet));
     var tktChanged = false;
     tkts.forEach(function (t) {
       if (normalizeMemberNoMatch_(t.memberNo, oldFmt)) {
         t.memberNo = newFmt;
         tktChanged = true;
+        summary.tickets += 1;
       }
     });
     if (tktChanged) {
       writeAllRows_(tktSheet, [HEADERS.TICKET].concat(tkts.map(ticketToRow_)));
     }
-  }
+  });
 
-  var attSheet = mSs.getSheetByName('参加履歴');
-  if (attSheet) {
+  ['参加履歴', '出席履歴'].forEach(function (sheetName) {
+    if (processedSheetNames[sheetName]) return;
+    var attSheet = mSs.getSheetByName(sheetName);
+    if (!attSheet) return;
+    processedSheetNames[sheetName] = true;
     var atts = parseAttendanceRows_(readDisplayRows_(attSheet));
     var attChanged = false;
     atts.forEach(function (a) {
       if (normalizeMemberNoMatch_(a.memberNo, oldFmt)) {
         a.memberNo = newFmt;
         attChanged = true;
+        summary.attendances += 1;
       }
     });
     if (attChanged) {
       writeAllRows_(attSheet, [HEADERS.ATTENDANCE].concat(atts.map(attendanceToRow_)));
     }
+  });
+
+  // Safety net: cascade any remaining tab in member spreadsheet that has a 「会員番号」 column
+  try {
+    var allMemberSheets = mSs.getSheets();
+    allMemberSheets.forEach(function (otherSheet) {
+      var sName = otherSheet.getName();
+      if (processedSheetNames[sName]) return;
+      var rawRows = readDisplayRows_(otherSheet);
+      if (!rawRows || rawRows.length <= 1) return;
+      var hMap = buildHeaderIndexMap_(rawRows[0] || []);
+      var colIdx = hMap['会員番号'];
+      if (colIdx === undefined) return;
+      var col1 = colIdx + 1;
+      for (var rIdx = 1; rIdx < rawRows.length; rIdx++) {
+        var cellVal = rawRows[rIdx][colIdx];
+        if (normalizeMemberNoMatch_(cellVal, oldFmt)) {
+          otherSheet.getRange(rIdx + 1, col1).setValue(toSheetMemberNoCell_(newFmt));
+          summary.otherSheets += 1;
+        }
+      }
+    });
+  } catch (otherErr) {
+    Logger.log('Cascade memberNo to additional member tabs skipped: ' + otherErr);
   }
 
   try {
@@ -2015,13 +2064,18 @@ function cascadeMemberNoChange_(mSs, oldNo, newNo) {
       var stList = parseStaffRowsInternal_(readDisplayRows_(stSheet));
       var stChanged = false;
       stList.forEach(function (st) {
+        var rowMatched = false;
         var updatedNos = parseStringList_(st.memberNos).map(function (no) {
           if (normalizeMemberNoMatch_(no, oldFmt)) {
             stChanged = true;
+            rowMatched = true;
             return newFmt;
           }
           return formatMemberNo3Digit_(no);
         });
+        if (rowMatched) {
+          summary.staff += 1;
+        }
         st.memberNos = parseStringList_(updatedNos);
       });
       if (stChanged) {
@@ -2031,6 +2085,8 @@ function cascadeMemberNoChange_(mSs, oldNo, newNo) {
   } catch (stErr) {
     Logger.log('Cascade memberNo to staff skipped: ' + stErr);
   }
+
+  return summary;
 }
 
 function apiSaveMember_(data) {
@@ -2117,12 +2173,19 @@ function apiSaveMember_(data) {
       return no && !normalizeMemberNoMatch_(no, assignedNo) && (!oldNoBeforeChange || !normalizeMemberNoMatch_(no, oldNoBeforeChange));
     });
 
+  var familyUpdatedCount = 0;
   if (memberNoChanged) {
     list.forEach(function (other, idx) {
       if (idx === existingIdx) return;
-      other.familyMemberNos = parseStringList_(other.familyMemberNos).map(function (no) {
-        return normalizeMemberNoMatch_(no, oldNoBeforeChange) ? assignedNo : formatMemberNo3Digit_(no);
-      });
+      var curFam = parseStringList_(other.familyMemberNos);
+      if (curFam.some(function (no) { return normalizeMemberNoMatch_(no, oldNoBeforeChange); })) {
+        familyUpdatedCount += 1;
+        other.familyMemberNos = parseStringList_(
+          curFam.map(function (no) {
+            return normalizeMemberNoMatch_(no, oldNoBeforeChange) ? assignedNo : formatMemberNo3Digit_(no);
+          }),
+        );
+      }
     });
   }
 
@@ -2161,20 +2224,36 @@ function apiSaveMember_(data) {
     list.push(record);
   }
   if (data.syncFamilyLinks !== false) {
-    syncReciprocalFamilyLinks_(list, record.memberNo, prevFamilyNos, record.familyMemberNos);
+    var cleanedPrevFamilyNos = prevFamilyNos.filter(function (no) {
+      return !oldNoBeforeChange || !normalizeMemberNoMatch_(no, oldNoBeforeChange);
+    });
+    syncReciprocalFamilyLinks_(list, record.memberNo, cleanedPrevFamilyNos, record.familyMemberNos);
   }
 
   writeAllRows_(sheet, [HEADERS.PROFILE].concat(list.map(memberToRow_)));
 
+  var cascadeSummary = null;
   if (memberNoChanged) {
-    cascadeMemberNoChange_(ss, oldNoBeforeChange, assignedNo);
+    cascadeSummary = cascadeMemberNoChange_(ss, oldNoBeforeChange, assignedNo, familyUpdatedCount, sheet.getName());
+  }
+
+  var cascadeLogSuffix = '';
+  if (cascadeSummary) {
+    var parts = [];
+    if (cascadeSummary.familyMembers > 0) parts.push('家族:' + cascadeSummary.familyMembers);
+    if (cascadeSummary.payments > 0) parts.push('入金:' + cascadeSummary.payments);
+    if (cascadeSummary.tickets > 0) parts.push('チケット:' + cascadeSummary.tickets);
+    if (cascadeSummary.attendances > 0) parts.push('参加:' + cascadeSummary.attendances);
+    if (cascadeSummary.staff > 0) parts.push('スタッフ:' + cascadeSummary.staff);
+    if (cascadeSummary.otherSheets > 0) parts.push('その他:' + cascadeSummary.otherSheets);
+    if (parts.length > 0) cascadeLogSuffix = '（連動更新: ' + parts.join(' / ') + '）';
   }
 
   writeLog(
     actor,
     '会員名簿',
     existingIdx >= 0 ? (memberNoChanged ? '会員番号変更・更新' : 'プロフィール更新') : '新規会員登録',
-    (memberNoChanged ? oldNoBeforeChange + '→' : '') + record.memberNo + ' ' + record.childName,
+    (memberNoChanged ? oldNoBeforeChange + '→' : '') + record.memberNo + ' ' + record.childName + cascadeLogSuffix,
   );
 
   // 新規入力された学校名があればマスタの「学校」タブにも自動追記
@@ -2194,7 +2273,12 @@ function apiSaveMember_(data) {
     }
   }
 
-  return { ok: true, member: memberToPublic_(record), cascaded: memberNoChanged };
+  return {
+    ok: true,
+    member: memberToPublic_(record),
+    cascaded: memberNoChanged,
+    cascadeSummary: cascadeSummary || undefined,
+  };
 }
 
 function apiReorderMembers_(data) {
@@ -2833,7 +2917,7 @@ function apiSaveSchedule_(data) {
         if (endDt.getTime() <= startDt.getTime()) {
           endDt = new Date(startDt.getTime() + 2 * 60 * 60 * 1000);
         }
-        var title = 'アトリエさんα 開催 (' + (session.participants || []).length + '/' + session.capacity + '名)';
+        var title = '放課後アトリエ 開催 (' + (session.participants || []).length + '/' + session.capacity + '名)';
         var descLines = [
           '先生: ' + ((session.staffNames || []).join(', ') || '未設定'),
           '参加者: ' + ((session.participants || []).join(', ') || 'なし'),

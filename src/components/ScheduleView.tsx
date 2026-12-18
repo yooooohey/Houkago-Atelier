@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Armchair,
-  ArrowUpDown,
   Calendar,
   Check,
   ChevronDown,
@@ -27,13 +26,11 @@ import {
   Trash2,
   Upload,
   User as UserIcon,
-  Users,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {DriveMedia} from './DriveMedia';
-import {LongPressSortableList} from './LongPressSortableList';
 import type {
   ConfirmationRequest,
   DriveMediaItem,
@@ -46,7 +43,6 @@ import type {
 } from '../types/atelier';
 import {
   prewarmDriveMediaObjectUrl,
-  reorderSchedules,
   reserveScheduleSlot,
   saveScheduleSession,
   saveSessionRecord,
@@ -328,10 +324,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
 }) => {
   const isDevMode = role === 'developer';
   const isStaffView = role === 'developer' || role === 'staff';
-  const [reorderMode, setReorderMode] = useState(false);
   const [showDeleted, setShowDeleted] = useState(false);
   const [showDeletedRecords, setShowDeletedRecords] = useState(false);
-  const [localOrder, setLocalOrder] = useState<ScheduleSession[] | null>(null);
   const [editing, setEditing] = useState<ScheduleSession | null>(null);
   const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [startTime, setStartTime] = useState(DEFAULT_START_TIME);
@@ -406,6 +400,48 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   const todayYmd = useMemo(() => getTodayYmd(), []);
   const activeMembers = useMemo(() => members.filter((m) => !m.deleted), [members]);
   const activeStaff = useMemo(() => staff.filter((s) => !s.deleted), [staff]);
+
+  const staffByName = useMemo(() => {
+    const map = new Map<string, StaffMember>();
+    const normalize = (v: string) => String(v || '').replace(/[\s\u3000]+/g, '').trim();
+    // Register deleted first so active staff always win on name collision
+    const ordered = [...staff.filter((s) => s.deleted), ...staff.filter((s) => !s.deleted)];
+    for (const st of ordered) {
+      const exact = String(st.name || '').trim();
+      const norm = normalize(st.name);
+      if (exact) map.set(exact, st);
+      if (norm) map.set(norm, st);
+    }
+    return map;
+  }, [staff]);
+
+  const findStaffByName = useCallback(
+    (name: string): StaffMember | undefined => {
+      const exact = String(name || '').trim();
+      if (!exact) return undefined;
+      return staffByName.get(exact) || staffByName.get(exact.replace(/[\s\u3000]+/g, ''));
+    },
+    [staffByName],
+  );
+
+  const renderStaffItems = (names: string[], thumbSizeClass = 'w-5 h-5') =>
+    names.map((name, idx) => {
+      const st = findStaffByName(name);
+      return (
+        <span
+          key={`${name}-${idx}`}
+          className="inline-flex items-center gap-1 whitespace-nowrap"
+        >
+          <DriveMedia
+            fileId={st?.thumbnailFileId}
+            alt={name}
+            fallbackKind="avatar"
+            className={`${thumbSizeClass} rounded-full border border-[#F1D6DF] dark:border-[#44343C] shrink-0`}
+          />
+          <span>{name}</span>
+        </span>
+      );
+    });
 
   const deletedScheduleCount = useMemo(
     () => schedules.filter((s) => Boolean(s.deleted)).length,
@@ -859,7 +895,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
     onRefreshMedia?.().catch(() => undefined);
   };
 
-  // Date descending order (newest dates at top; same-day sessions in chronological order)
+  // Date and time range descending order (newest date & latest time at top)
   const sortedSchedulesDesc = useMemo(() => {
     const filtered = isDevMode && showDeleted
       ? schedules
@@ -868,7 +904,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
       const da = toYmdKey(a.date);
       const db = toYmdKey(b.date);
       if (da !== db) return db.localeCompare(da);
-      return parseTimeRange(a.time).start.localeCompare(parseTimeRange(b.time).start);
+      const ta = parseTimeRange(a.time);
+      const tb = parseTimeRange(b.time);
+      if (ta.start !== tb.start) return tb.start.localeCompare(ta.start);
+      return tb.end.localeCompare(ta.end);
     });
   }, [schedules, isDevMode, showDeleted]);
 
@@ -914,14 +953,11 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   }, [sortedSchedulesDesc, calendarMonth]);
 
   const displayedSchedules = useMemo(() => {
-    if (reorderMode) {
-      return (localOrder ?? sortedSchedulesDesc).filter((s) => !s.deleted);
-    }
     if (selectedCalendarDate) {
       return sortedSchedulesDesc.filter((s) => toYmdKey(s.date) === selectedCalendarDate);
     }
     return sortedSchedulesDesc;
-  }, [localOrder, sortedSchedulesDesc, reorderMode, selectedCalendarDate]);
+  }, [sortedSchedulesDesc, selectedCalendarDate]);
 
   const recordsByDate = useMemo(() => {
     const map = new Map<string, SessionRecord[]>();
@@ -1174,26 +1210,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
     });
   };
 
-  const handleCommitReorder = () => {
-    if (!localOrder) {
-      setReorderMode(false);
-      return;
-    }
-    const ids = localOrder.map((s) => s.scheduleId);
-    requestConfirm({
-      title: 'スケジュールの並び順を保存しますか？',
-      description: `${ids.length}件の開催スケジュールの表示順を予約帳スプレッドシートへ反映します。`,
-      confirmLabel: '並び順を保存',
-      onConfirm: async () => {
-        await reorderSchedules(ids, actorName);
-        setLocalOrder(null);
-        setReorderMode(false);
-        await onRefresh();
-        onNotify('スケジュールの並び順を保存しました');
-      },
-    });
-  };
-
   const handleMemberReserve = (session: ScheduleSession) => {
     if (!activeMember) {
       onNotify('予約する会員プロフィールを選択してください');
@@ -1279,49 +1295,18 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               </button>
 
               {isStaffView && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (reorderMode) {
-                        handleCommitReorder();
-                      } else {
-                        setSelectedCalendarDate(null);
-                        setLocalOrder(sortedSchedulesDesc.filter((s) => !s.deleted));
-                        setReorderMode(true);
-                      }
-                    }}
-                    title={reorderMode ? '並替を保存' : '並替'}
-                    aria-label={reorderMode ? '並替を保存' : '並替'}
-                    className={`relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded transition-colors ${
-                      reorderMode
-                        ? 'bg-[#D45D79] dark:bg-[#C85A75] text-white'
-                        : 'border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]'
-                    }`}
-                  >
-                    {reorderMode ? (
-                      <Check className="w-4 h-4" />
-                    ) : (
-                      <ArrowUpDown className="w-4 h-4" />
-                    )}
-                    <span className="pointer-events-none absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                      {reorderMode ? '並替を保存' : '並替'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openEditor(emptySchedule(selectedCalendarDate || undefined))}
-                    title="開催を追加"
-                    aria-label="開催を追加"
-                    className="relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] text-white transition-colors"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span className="pointer-events-none absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                      開催を追加
-                    </span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => openEditor(emptySchedule(selectedCalendarDate || undefined))}
+                  title="開催を追加"
+                  aria-label="開催を追加"
+                  className="relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] text-white transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span className="pointer-events-none absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
+                    開催を追加
+                  </span>
+                </button>
               )}
             </>
           ) : (
@@ -1507,25 +1492,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               </div>
             </div>
           )}
-
-          {/* Reorder instruction bar */}
-          {reorderMode && (
-        <div className="flex items-center justify-between rounded border border-[#F5C6D4] bg-[#FDEBF0] dark:border-[#633C49] dark:bg-[#3A232B] px-3 py-2 text-xs text-[#9E3651] dark:text-[#F5B8C7]">
-          <span>
-            長押しして上下にドラッグすると順番を並べ替えられます。完了したら「並替を保存」を押してください。
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setLocalOrder(null);
-              setReorderMode(false);
-            }}
-            className="ml-3 text-xs font-semibold underline underline-offset-4 whitespace-nowrap"
-          >
-            中止
-          </button>
-        </div>
-      )}
 
       <div
         className={
@@ -1756,12 +1722,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
           </p>
         </div>
       ) : (
-        <LongPressSortableList
-          items={displayedSchedules}
-          getId={(s) => s.scheduleId}
-          reorderEnabled={reorderMode && isStaffView}
-          onReorder={(next) => setLocalOrder(next)}
-          renderItem={(session) => {
+        <div className="space-y-2">
+          {displayedSchedules.map((session) => {
             const free = Math.max(0, session.capacity - session.participants.length);
             const waitFree = Math.max(0, session.waitlistCapacity - session.waitlist.length);
             const alreadyBooked =
@@ -1771,13 +1733,9 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
 
             return (
               <div
-                onClick={() => {
-                  if (reorderMode) return;
-                  setDetailScheduleId(session.scheduleId);
-                }}
-                className={`rounded-md border p-3 transition-colors ${
-                  reorderMode ? '' : 'cursor-pointer'
-                } ${
+                key={session.scheduleId}
+                onClick={() => setDetailScheduleId(session.scheduleId)}
+                className={`rounded-md border p-3 transition-colors cursor-pointer ${
                   session.deleted
                     ? 'border-[#F0BFC5] dark:border-[#6E363E] bg-[#FDF0F1]/70 dark:bg-[#3A2024]/40 opacity-80'
                     : 'border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] hover:border-[#E4AEBF] dark:hover:border-[#6B4F5C]'
@@ -1848,7 +1806,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                       {session.staffNames.length > 0 && (
                         <>
                           <span>·</span>
-                          <span>先生: {session.staffNames.join('、')}</span>
+                          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span>先生:</span>
+                            {renderStaffItems(session.staffNames)}
+                          </span>
                         </>
                       )}
                     </div>
@@ -1972,8 +1933,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                 </div>
               </div>
             );
-          }}
-        />
+          })}
+        </div>
       )}
         </div>
       </div>
@@ -2261,11 +2222,11 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     )}
 
                     {rec.staffNames.length > 0 && (
-                      <div className="text-xs text-[#6E5660] dark:text-[#CBB6BE] break-words">
-                        <span className="font-semibold text-[#8C727D] dark:text-[#A48E96] mr-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#6E5660] dark:text-[#CBB6BE] break-words">
+                        <span className="font-semibold text-[#8C727D] dark:text-[#A48E96]">
                           先生:
                         </span>
-                        {rec.staffNames.join('、')}
+                        {renderStaffItems(rec.staffNames)}
                       </div>
                     )}
 
@@ -2563,8 +2524,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
                       先生
                     </div>
-                    <div className="text-[#3A2930] dark:text-[#EFE1E6]">
-                      {detailSchedule.staffNames.join('、')}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[#3A2930] dark:text-[#EFE1E6]">
+                      {renderStaffItems(detailSchedule.staffNames)}
                     </div>
                   </div>
                 )}
@@ -2811,8 +2772,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                   <div className="font-semibold text-[#8C727D] dark:text-[#A48E96] mb-1">
                     先生
                   </div>
-                  <div className="text-[#3A2930] dark:text-[#EFE1E6]">
-                    {detailRecord.staffNames.join('、')}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[#3A2930] dark:text-[#EFE1E6]">
+                    {renderStaffItems(detailRecord.staffNames)}
                   </div>
                 </div>
               )}
@@ -3311,14 +3272,21 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                                 : [...editing.staffNames, st.name],
                             })
                           }
-                          className={`min-h-[32px] rounded px-2.5 text-xs font-medium border transition-colors ${
+                          className={`min-h-[32px] inline-flex items-center gap-1.5 rounded pl-1.5 pr-2.5 text-xs font-medium border transition-colors ${
                             active
                               ? 'border-[#D45D79] bg-[#D45D79] text-white dark:bg-[#C85A75] dark:border-[#C85A75]'
                               : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1C1518] text-[#3A2930] dark:text-[#F7EDF0]'
                           }`}
                         >
-                          <Users className="w-3 h-3 inline mr-1" />
-                          {st.name}（{st.role}）
+                          <DriveMedia
+                            fileId={st.thumbnailFileId}
+                            alt={st.name}
+                            fallbackKind="avatar"
+                            className="w-5 h-5 rounded-full border border-[#F1D6DF] dark:border-[#44343C] shrink-0"
+                          />
+                          <span>
+                            {st.name}（{st.role}）
+                          </span>
                         </button>
                       );
                     })
@@ -3741,14 +3709,21 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                                 : [...editingRecord.staffNames, st.name],
                             })
                           }
-                          className={`min-h-[32px] rounded px-2.5 text-xs font-medium border transition-colors ${
+                          className={`min-h-[32px] inline-flex items-center gap-1.5 rounded pl-1.5 pr-2.5 text-xs font-medium border transition-colors ${
                             active
                               ? 'border-[#D45D79] bg-[#D45D79] text-white dark:bg-[#C85A75] dark:border-[#C85A75]'
                               : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1C1518] text-[#3A2930] dark:text-[#F7EDF0]'
                           }`}
                         >
-                          <Users className="w-3 h-3 inline mr-1" />
-                          {st.name}（{st.role}）
+                          <DriveMedia
+                            fileId={st.thumbnailFileId}
+                            alt={st.name}
+                            fallbackKind="avatar"
+                            className="w-5 h-5 rounded-full border border-[#F1D6DF] dark:border-[#44343C] shrink-0"
+                          />
+                          <span>
+                            {st.name}（{st.role}）
+                          </span>
                         </button>
                       );
                     })

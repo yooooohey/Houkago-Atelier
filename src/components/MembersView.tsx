@@ -8,6 +8,7 @@ import {
   Cake,
   Camera,
   Check,
+  ChevronDown,
   Download,
   Eye,
   FileSpreadsheet,
@@ -115,7 +116,6 @@ interface MembersViewProps {
 type MemberSortKey = 'sortOrder' | 'furigana' | 'school' | 'grade';
 
 const CUSTOM_RELATION_SENTINEL = '__custom__';
-const CUSTOM_SCHOOL_SENTINEL = '__new_school__';
 const MUNICIPALITIES = ['すべて', '茅ヶ崎市', '寒川町', '平塚市', '藤沢市'] as const;
 
 const createEmptyMember = (): MemberProfile => ({
@@ -300,6 +300,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   // School selector states inside editor modal
   const [schoolMunicipalityFilter, setSchoolMunicipalityFilter] = useState<string>('すべて');
   const [schoolSearch, setSchoolSearch] = useState('');
+  const [schoolPickerOpen, setSchoolPickerOpen] = useState(false);
   const [customSchoolMode, setCustomSchoolMode] = useState(false);
   const [newSchoolShortName, setNewSchoolShortName] = useState('');
   const [newSchoolAddress, setNewSchoolAddress] = useState('');
@@ -353,13 +354,44 @@ export const MembersView: React.FC<MembersViewProps> = ({
     memo: '',
   });
 
-  const activeSchools = useMemo(() => schools.filter((s) => !s.deleted), [schools]);
+  const activeSchools = useMemo(() => {
+    const seen = new Set<string>();
+    const result: SchoolRecord[] = [];
+    for (const s of schools) {
+      if (s.deleted) continue;
+      const trimmedName = String(s.name || '').trim();
+      if (!trimmedName || seen.has(trimmedName)) continue;
+      seen.add(trimmedName);
+      result.push({...s, name: trimmedName});
+    }
+    return result;
+  }, [schools]);
+
+  const schoolMunicipalityOptions = useMemo(() => {
+    const base: string[] = [...MUNICIPALITIES];
+    for (const s of activeSchools) {
+      const m = String(s.municipality || '').trim();
+      if (m && !base.includes(m)) {
+        base.push(m);
+      }
+    }
+    return base;
+  }, [activeSchools]);
 
   const filteredSchools = useMemo(() => {
     const q = schoolSearch.trim().toLowerCase();
     return activeSchools.filter((s) => {
-      if (schoolMunicipalityFilter !== 'すべて' && s.municipality !== schoolMunicipalityFilter) {
-        return false;
+      if (schoolMunicipalityFilter !== 'すべて') {
+        const target = schoolMunicipalityFilter.trim();
+        const targetStem = target.replace(/[市区町村]$/, '');
+        const m = String(s.municipality || '').trim();
+        const addr = String(s.address || '').trim();
+        const name = String(s.name || '').trim();
+        const cityMatches =
+          m === target ||
+          (Boolean(m) && Boolean(targetStem) && (m.includes(targetStem) || target.includes(m))) ||
+          (!m && Boolean(targetStem) && (addr.includes(targetStem) || name.includes(targetStem)));
+        if (!cityMatches) return false;
       }
       if (!q) return true;
       return (
@@ -512,16 +544,20 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
   const openEditor = (member: MemberProfile) => {
     const hydrated = hydrateMemberForEdit(member, activeSchools);
+    const trimmedSchoolName = hydrated.schoolName.trim();
     const existsInMaster =
-      !hydrated.schoolName || activeSchools.some((s) => s.name === hydrated.schoolName);
+      !trimmedSchoolName || activeSchools.some((s) => s.name === trimmedSchoolName);
     setSchoolMunicipalityFilter('すべて');
     setSchoolSearch('');
+    setSchoolPickerOpen(false);
     setCustomSchoolMode(!existsInMaster);
-    setNewSchoolShortName(existsInMaster ? '' : deriveSchoolShortName(hydrated.schoolName));
+    setNewSchoolShortName(existsInMaster ? '' : deriveSchoolShortName(trimmedSchoolName));
     setNewSchoolAddress('');
     setNewSchoolPhone('');
     setDetailTab('profile');
-    setEditingOriginalMemberNo(hydrated.memberNo || '');
+    setEditingOriginalMemberNo(
+      hydrated.memberNo ? formatMemberNo3Digit(hydrated.memberNo) || hydrated.memberNo : '',
+    );
     setEditingPassword('');
     resetSubForms(hydrated.firstBookingDate);
     setEditing(hydrated);
@@ -647,7 +683,8 @@ export const MembersView: React.FC<MembersViewProps> = ({
       description: descParts.join(' '),
       confirmLabel: '保存する',
       onConfirm: async () => {
-        await saveMemberProfile(
+        const prevNo = editingOriginalMemberNo;
+        const saved = await saveMemberProfile(
           prepared,
           actorName,
           isNewSchool
@@ -659,20 +696,36 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 phone: normalizedNewSchoolPhone,
               }
             : undefined,
-          editingOriginalMemberNo || undefined,
+          prevNo || undefined,
           editingPassword.trim() || undefined,
         );
+        if (memberNoChanged && prevNo && normalizeMemberIdMatch(selectedMemberNo, prevNo)) {
+          onSelectMemberNo(saved.member.memberNo);
+        }
         setEditing(null);
         setEditingOriginalMemberNo('');
         setEditingPassword('');
         await onRefresh();
-        onNotify(
-          memberNoChanged
-            ? `会員番号を ${normalizedMemberNo} に変更し連動データを更新しました`
-            : isNewSchool
-              ? '会員情報と新規学校マスタを保存しました'
-              : '会員情報を保存しました',
-        );
+        if (memberNoChanged) {
+          const sum = saved.cascadeSummary;
+          const details: string[] = [];
+          if (sum) {
+            if (sum.familyMembers > 0) details.push(`家族:${sum.familyMembers}件`);
+            if (sum.payments > 0) details.push(`入金:${sum.payments}件`);
+            if (sum.tickets > 0) details.push(`チケット:${sum.tickets}件`);
+            if (sum.attendances > 0) details.push(`参加:${sum.attendances}件`);
+            if (sum.staff > 0) details.push(`スタッフ:${sum.staff}件`);
+            if (sum.otherSheets > 0) details.push(`その他:${sum.otherSheets}件`);
+          }
+          const detailSuffix = details.length > 0 ? `（${details.join(' / ')}）` : '';
+          onNotify(
+            `会員番号を ${prevNo} → ${saved.member.memberNo} に変更し関連テーブルを更新しました${detailSuffix}`,
+          );
+        } else {
+          onNotify(
+            isNewSchool ? '会員情報と新規学校マスタを保存しました' : '会員情報を保存しました',
+          );
+        }
       },
     });
   };
@@ -1108,7 +1161,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
     const selectedTicketMaster = findTicketMasterByName(ticketForm.ticketType, activeTicketMasters);
 
     const computedGrade = calculateJapaneseGrade(editing.birthDate);
-    const matchedSchool = activeSchools.find((s) => s.name === editing.schoolName);
+    const matchedSchool = activeSchools.find((s) => s.name === editing.schoolName.trim());
 
     const field = (
       label: string,
@@ -1477,9 +1530,6 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       <Camera className="w-3.5 h-3.5 text-[#B94462] dark:text-[#F29EB2]" />
                       <span>顔写真をクロップしてアップロード</span>
                     </button>
-                    <p className="text-xs text-[#8C727D] dark:text-[#A48E96]">
-                      画像は自動でGoogleドライブに同期保存されます
-                    </p>
                   </div>
                 </div>
 
@@ -1492,7 +1542,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                   {/* 会員番号 + 姓・名分割 + ふりがな（せい・めい） */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                     {isStaff ? (
-                      field('会員番号（3桁数字・空欄で自動採番）', 'memberNo', 'text', '例: 001')
+                      field('会員番号', 'memberNo', 'text', '例: 001')
                     ) : (
                       <div>
                         <label className="block text-xs font-medium text-[#6E5660] dark:text-[#CBB6BE]">
@@ -1671,16 +1721,21 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     </div>
                   </div>
 
-                  {/* 学校名（マスタ「学校」タブから選択＋新規入力可・呼称対応） */}
+                  {/* 学校名（マスタ「学校」タブから選択＋新規入力可） */}
                   <div className="mt-2.5 rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1F171A] p-2.5 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#3A2930] dark:text-[#F7EDF0]">
-                        学校・園名（マスタ「学校」タブ連動）
+                        学校・園名
                       </label>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => setCustomSchoolMode(false)}
+                          onClick={() => {
+                            setCustomSchoolMode(false);
+                            setSchoolMunicipalityFilter('すべて');
+                            setSchoolSearch('');
+                            setSchoolPickerOpen(true);
+                          }}
                           className={`min-h-[26px] rounded px-2 text-[11px] font-semibold border ${
                             !customSchoolMode
                               ? 'border-[#D45D79] bg-[#D45D79] text-white dark:bg-[#C85A75] dark:border-[#C85A75]'
@@ -1691,7 +1746,10 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setCustomSchoolMode(true)}
+                          onClick={() => {
+                            setCustomSchoolMode(true);
+                            setSchoolPickerOpen(false);
+                          }}
                           className={`min-h-[26px] rounded px-2 text-[11px] font-semibold border ${
                             customSchoolMode
                               ? 'border-[#D45D79] bg-[#D45D79] text-white dark:bg-[#C85A75] dark:border-[#C85A75]'
@@ -1707,11 +1765,14 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <div className="flex flex-wrap gap-1">
-                            {MUNICIPALITIES.map((city) => (
+                            {schoolMunicipalityOptions.map((city) => (
                               <button
                                 key={city}
                                 type="button"
-                                onClick={() => setSchoolMunicipalityFilter(city)}
+                                onClick={() => {
+                                  setSchoolMunicipalityFilter(city);
+                                  setSchoolPickerOpen(true);
+                                }}
                                 className={`min-h-[26px] rounded border px-2 text-[11px] font-medium ${
                                   schoolMunicipalityFilter === city
                                     ? 'border-[#D45D79] bg-[#FDEBF0] text-[#9E3651] dark:border-[#F29EB2] dark:bg-[#3A232B] dark:text-[#F29EB2]'
@@ -1725,54 +1786,133 @@ export const MembersView: React.FC<MembersViewProps> = ({
                           <input
                             type="search"
                             value={schoolSearch}
-                            onChange={(e) => setSchoolSearch(e.target.value)}
-                            placeholder="学校名・呼称で絞り込み..."
-                            className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[160px] min-h-[30px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1C1518] px-2 text-xs"
+                            onFocus={() => setSchoolPickerOpen(true)}
+                            onChange={(e) => {
+                              setSchoolSearch(e.target.value);
+                              setSchoolPickerOpen(true);
+                            }}
+                            placeholder="学校名で絞り込み..."
+                            className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[160px] min-h-[30px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#1C1518] px-2 text-xs text-[#3A2930] dark:text-[#F7EDF0]"
                           />
                         </div>
 
-                        <select
-                          value={
-                            activeSchools.some((s) => s.name === editing.schoolName)
-                              ? editing.schoolName
-                              : ''
-                          }
-                          onChange={(e) => {
-                            if (e.target.value === CUSTOM_SCHOOL_SENTINEL) {
-                              setCustomSchoolMode(true);
-                              setNewSchoolShortName('');
-                              setEditing({...editing, schoolName: ''});
-                            } else {
-                              setEditing({...editing, schoolName: e.target.value});
-                            }
-                          }}
-                          className="w-full min-h-[36px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1C1518] px-2 text-sm"
-                        >
-                          <option value="">
-                            学校・園を選択してください（{filteredSchools.length}件）
-                          </option>
-                          {filteredSchools.map((s) => {
-                            const short = s.shortName || deriveSchoolShortName(s.name);
-                            return (
-                              <option key={`${s.municipality}-${s.name}`} value={s.name}>
-                                {s.name}
-                                {short ? `【${short}】` : ''}
-                                {s.municipality || s.category
-                                  ? `（${[s.municipality, s.category].filter(Boolean).join('・')}）`
-                                  : ''}
-                              </option>
-                            );
-                          })}
-                          <option value={CUSTOM_SCHOOL_SENTINEL}>
-                            ＋ リストにない学校・園を新規入力
-                          </option>
-                        </select>
-
-                        {matchedSchool && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
-                            <span className="font-semibold text-[#B94462] dark:text-[#F29EB2]">
-                              呼称: {matchedSchool.shortName || deriveSchoolShortName(matchedSchool.name)}
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSchoolPickerOpen((prev) => !prev)}
+                            aria-expanded={schoolPickerOpen}
+                            className="flex-1 min-w-0 min-h-[36px] flex items-center justify-between gap-2 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1C1518] px-2.5 text-left text-sm text-[#3A2930] dark:text-[#F7EDF0] hover:border-[#D45D79] dark:hover:border-[#F29EB2] transition-colors"
+                          >
+                            <span
+                              className={`truncate ${
+                                matchedSchool
+                                  ? 'font-medium text-[#3A2930] dark:text-[#F7EDF0]'
+                                  : 'text-[#8C727D] dark:text-[#A48E96]'
+                              }`}
+                            >
+                              {matchedSchool
+                                ? matchedSchool.name
+                                : `学校・園を選択してください（${filteredSchools.length}件）`}
                             </span>
+                            <ChevronDown
+                              className={`w-4 h-4 shrink-0 text-[#8C727D] dark:text-[#A48E96] transition-transform ${
+                                schoolPickerOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                          {matchedSchool && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditing((prev) => (prev ? {...prev, schoolName: ''} : prev));
+                                setSchoolPickerOpen(true);
+                              }}
+                              title="選択をクリア"
+                              aria-label="学校・園の選択をクリア"
+                              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1C1518] text-[#8C727D] dark:text-[#A48E96] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        {schoolPickerOpen && (
+                          <div className="rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFDFD] dark:bg-[#1C1518] overflow-hidden">
+                            <div className="max-h-56 overflow-y-auto divide-y divide-[#F6E4EA] dark:divide-[#35282F]">
+                              {filteredSchools.length === 0 ? (
+                                <div className="px-3 py-3 text-xs text-[#8C727D] dark:text-[#A48E96] flex flex-wrap items-center justify-between gap-2">
+                                  <span>
+                                    {activeSchools.length === 0
+                                      ? 'マスタに学校が登録されていません'
+                                      : '条件に一致する学校・園がありません'}
+                                  </span>
+                                  {(schoolMunicipalityFilter !== 'すべて' || schoolSearch.trim()) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSchoolMunicipalityFilter('すべて');
+                                        setSchoolSearch('');
+                                      }}
+                                      className="text-[#B94462] dark:text-[#F29EB2] font-semibold underline"
+                                    >
+                                      絞り込みを解除
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                filteredSchools.map((s) => {
+                                  const isSelected = editing.schoolName.trim() === s.name;
+                                  const meta = [s.municipality, s.category].filter(Boolean).join('・');
+                                  return (
+                                    <button
+                                      key={s.name}
+                                      type="button"
+                                      onClick={() => {
+                                        setEditing((prev) =>
+                                          prev ? {...prev, schoolName: s.name} : prev,
+                                        );
+                                        setSchoolSearch('');
+                                        setSchoolPickerOpen(false);
+                                      }}
+                                      className={`w-full px-3 py-2 text-left text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors ${
+                                        isSelected
+                                          ? 'bg-[#FDEBF0] dark:bg-[#3A232B] text-[#9E3651] dark:text-[#F29EB2] font-semibold'
+                                          : 'text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FFF3F6] dark:hover:bg-[#2B2026]'
+                                      }`}
+                                    >
+                                      <span className="min-w-0 truncate">
+                                        {s.name}
+                                        {meta && (
+                                          <span className="ml-1.5 text-[11px] font-normal text-[#8C727D] dark:text-[#A48E96]">
+                                            （{meta}）
+                                          </span>
+                                        )}
+                                      </span>
+                                      {isSelected && (
+                                        <Check className="w-4 h-4 shrink-0 text-[#D45D79] dark:text-[#F29EB2]" />
+                                      )}
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomSchoolMode(true);
+                                setSchoolPickerOpen(false);
+                                setNewSchoolShortName('');
+                                setEditing((prev) => (prev ? {...prev, schoolName: ''} : prev));
+                              }}
+                              className="w-full border-t border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#261D21] px-3 py-2 text-left text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]"
+                            >
+                              ＋ リストにない学校・園を新規入力
+                            </button>
+                          </div>
+                        )}
+
+                        {matchedSchool && (matchedSchool.address || matchedSchool.phone) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
                             {matchedSchool.address && <span>住所: {matchedSchool.address}</span>}
                             {matchedSchool.phone && (
                               <span className="font-mono-num">
@@ -1827,7 +1967,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                           </div>
                           <div>
                             <label className="block text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
-                              電話番号（0始まり・任意）
+                              電話番号（任意）
                             </label>
                             <input
                               type="tel"
@@ -1851,7 +1991,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
                   {/* お子さまの連絡先・帰宅方法 */}
                   <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {field('お子さんの携帯電話（0始まり）', 'childPhone', 'tel', '090-0000-0000')}
+                    {field('お子さんの携帯電話', 'childPhone', 'tel', '090-0000-0000')}
                     {field('お子さまの帰宅方法について', 'returnMethod')}
                   </div>
 
@@ -1905,7 +2045,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       </div>
                     </div>
                     {field('住所', 'address')}
-                    {field('おうちの方の連絡先（0始まり）', 'guardianPhone', 'tel', '090-0000-0000')}
+                    {field('おうちの方の連絡先', 'guardianPhone', 'tel', '090-0000-0000')}
                     {field('メールアドレス', 'email', 'email')}
                   </div>
                 </div>
@@ -1922,14 +2062,14 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       value={editing.pickup1Relation}
                       onChange={(next) => setEditing({...editing, pickup1Relation: next})}
                     />
-                    {field('電話番号①（0始まり）', 'pickup1Phone', 'tel', '090-0000-0000')}
+                    {field('電話番号①', 'pickup1Phone', 'tel', '090-0000-0000')}
                     {field('お迎えに来られる方のお名前②', 'pickup2Name')}
                     <RelationComboInput
                       label="お子さまとの続柄②"
                       value={editing.pickup2Relation}
                       onChange={(next) => setEditing({...editing, pickup2Relation: next})}
                     />
-                    {field('電話番号②（0始まり）', 'pickup2Phone', 'tel', '090-0000-0000')}
+                    {field('電話番号②', 'pickup2Phone', 'tel', '090-0000-0000')}
                   </div>
                 </div>
 
@@ -1944,7 +2084,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       {field('利用手引きの確認', 'guideCheckedDate', 'date')}
                       {field('利用手引きの理解と承認', 'guideApprovedDate', 'date')}
                       {field('初回参加日', 'firstAttendanceDate', 'date')}
-                      {field('初回登録フォーム提出有無（日時）', 'initialFormSubmittedDate', 'datetime-local')}
+                      {field('初回登録フォーム提出有無', 'initialFormSubmittedDate', 'datetime-local')}
                       {field('初回日予約', 'firstBookingDate', 'date')}
                       {field('保険料／初回利用料払い込み', 'initialFeePaidDate', 'date')}
                       {field('保険登録', 'insuranceRegisteredDate', 'date')}
@@ -1958,7 +2098,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         onChange={(e) => setEditing({...editing, soloAttendance: e.target.checked})}
                         className="w-4 h-4 accent-[#D45D79]"
                       />
-                      <span>一人登所を許可（true / false）</span>
+                      <span>一人登所を許可</span>
                     </label>
 
                     <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1980,9 +2120,6 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         {(editing.familyMemberNos || []).length}名
                       </span>
                     </div>
-                      <p className="text-[11px] text-[#6E5660] dark:text-[#CBB6BE]">
-                        兄弟・姉妹など同じご家族の会員を選択すると、会員モードで家族全員の情報を閲覧・編集できます（保存時に相手の「家族」欄にも自動反映されます）。
-                      </p>
 
                       {(editing.familyMemberNos || []).length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
@@ -2108,41 +2245,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
   return (
     <div className="space-y-3 min-w-0">
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="hidden md:block text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
-          会員名簿
-        </h1>
-
-        <div className="flex items-center gap-1.5 ml-auto">
-          {/* Gフォームから取得 */}
-          <button
-            type="button"
-            onClick={handleSyncForms}
-            title="Gフォームから取得"
-            aria-label="Gフォームから取得"
-            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-2.5 text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span>Gフォームから取得</span>
-          </button>
-
-          {/* 新規登録 */}
-          <button
-            type="button"
-            onClick={() => openEditor(createEmptyMember())}
-            title="新規登録"
-            aria-label="新規登録"
-            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
-          >
-            <UserPlus className="w-4 h-4 shrink-0" />
-            <span>新規登録</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Search + Sort Bar + Developer Deleted Toggle */}
+      {/* Sticky Search + Sort Bar + Developer Deleted Toggle */}
       {!reorderMode && (
-        <div className="space-y-2">
+        <div className="sticky top-12 md:top-14 z-20 -mx-2.5 sm:-mx-4 px-2.5 sm:px-4 py-2 bg-[#FFF7F9]/95 dark:bg-[#1C1518]/95 backdrop-blur-sm border-b border-[#F1D6DF]/80 dark:border-[#44343C]/80 space-y-2">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8C727D] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -2156,9 +2261,6 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1">
-              <span className="text-[11px] font-medium text-[#8C727D] dark:text-[#A48E96] mr-1">
-                並べ替え:
-              </span>
               {(
                 [
                   ['furigana', 'ふりがな'],
@@ -2230,6 +2332,38 @@ export const MembersView: React.FC<MembersViewProps> = ({
           </div>
         </div>
       )}
+
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="hidden md:block text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
+          会員名簿
+        </h1>
+
+        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+          {/* Gフォームから取得 */}
+          <button
+            type="button"
+            onClick={handleSyncForms}
+            title="Gフォームから取得"
+            aria-label="Gフォームから取得"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-2.5 text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            <span>Gフォームから取得</span>
+          </button>
+
+          {/* 新規登録 */}
+          <button
+            type="button"
+            onClick={() => openEditor(createEmptyMember())}
+            title="新規登録"
+            aria-label="新規登録"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+          >
+            <UserPlus className="w-4 h-4 shrink-0" />
+            <span>新規登録</span>
+          </button>
+        </div>
+      </div>
 
       {reorderMode && (
         <div className="flex items-center justify-between gap-2 rounded border border-[#F5C6D4] bg-[#FDEBF0] dark:border-[#633C49] dark:bg-[#3A232B] px-3 py-2 text-xs text-[#9E3651] dark:text-[#F5B8C7]">

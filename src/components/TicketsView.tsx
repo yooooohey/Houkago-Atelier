@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   ShoppingCart,
   Ticket,
   Trash2,
@@ -113,6 +114,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
 }) => {
   const isDevMode = role === 'developer';
   const [showDeleted, setShowDeleted] = useState(false);
+  const [paymentSearch, setPaymentSearch] = useState('');
   const [paymentSortKey, setPaymentSortKey] = useState<'date' | 'payerName' | 'memberFurigana'>('date');
   const [paymentSortDir, setPaymentSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingPayment, setEditingPayment] = useState<PaymentDraft | null>(null);
@@ -230,8 +232,39 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
 
   const visiblePayments = useMemo(() => {
     const base = isDevMode && showDeleted ? payments : payments.filter((p) => !p.deleted);
+    const tokens = paymentSearch
+      .trim()
+      .split(/[\s\u3000]+/)
+      .filter(Boolean);
+    const filtered =
+      tokens.length === 0
+        ? base
+        : base.filter((p) => {
+            const mem = resolveMemberProfile(p.memberNo);
+            const rawFields = [
+              p.date,
+              formatDateMdW(p.date),
+              p.payerName,
+              p.memberNo,
+              mem?.childName || '',
+              mem?.furigana || '',
+              mem?.guardianName || '',
+              p.paymentMethod,
+              p.type,
+              String(p.amount ?? ''),
+              Number(p.amount || 0).toLocaleString(),
+              p.memo,
+            ].join(' ');
+            const rawLower = rawFields.toLowerCase();
+            const kanaNorm = normalizeKanaSort(rawFields);
+            return tokens.every((tok) => {
+              const tLower = tok.toLowerCase();
+              const tKana = normalizeKanaSort(tok);
+              return rawLower.includes(tLower) || (tKana.length > 0 && kanaNorm.includes(tKana));
+            });
+          });
     const dir = paymentSortDir === 'asc' ? 1 : -1;
-    return [...base].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const dateA = normalizeDateSort(a.date);
       const dateB = normalizeDateSort(b.date);
 
@@ -266,7 +299,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
       }
       return dateB.localeCompare(dateA);
     });
-  }, [payments, members, isDevMode, showDeleted, paymentSortKey, paymentSortDir]);
+  }, [payments, members, isDevMode, showDeleted, paymentSearch, paymentSortKey, paymentSortDir]);
 
   const visibleTickets = useMemo(
     () => (isDevMode && showDeleted ? tickets : tickets.filter((t) => !t.deleted)),
@@ -1137,46 +1170,150 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   // Staff Overview of Payments or Tickets
   return (
     <div className="space-y-3 min-w-0">
-      <div className="flex flex-wrap items-center justify-end md:justify-between gap-2">
-        <div className="hidden md:block">
-          <h1 className="text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
-            {viewMode === 'payments' ? '入金一覧' : '券売一覧'}
-          </h1>
-        </div>
+      {viewMode === 'payments' ? (
+        <>
+          {/* Sticky Search + Sort Bar + Developer Deleted Toggle */}
+          <div className="sticky top-12 md:top-14 z-20 -mx-2.5 sm:-mx-4 px-2.5 sm:px-4 py-2 bg-[#FFF7F9]/95 dark:bg-[#1C1518]/95 backdrop-blur-sm border-b border-[#F1D6DF]/80 dark:border-[#44343C]/80 space-y-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#8C727D] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={paymentSearch}
+                onChange={(e) => setPaymentSearch(e.target.value)}
+                placeholder="会員名・ふりがな・振込名・会員番号・日付・金額・メモで検索..."
+                className="w-full min-h-[38px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] pl-9 pr-3 text-sm text-[#3A2930] dark:text-[#F7EDF0]"
+              />
+            </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {isDevMode && currentDeletedCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowDeleted((v) => !v)}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded border px-2.5 text-xs font-semibold whitespace-nowrap ${
-                showDeleted
-                  ? 'border-[#C9B3E3] bg-[#F5EFFB] text-[#7C58A6] dark:border-[#6A518B] dark:bg-[#312442] dark:text-[#D1B7F0]'
-                  : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] text-[#6E5660] dark:text-[#CBB6BE]'
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>
-                {showDeleted ? '削除済みを隠す' : `削除済みを表示 (${currentDeletedCount}件)`}
-              </span>
-            </button>
-          )}
-          {viewMode === 'payments' ? (
-            <button
-              type="button"
-              onClick={handleRunFreeeSync}
-              disabled={!gasConfigured}
-              title={
-                gasConfigured
-                  ? 'GAS経由でfreee入金同期を実行'
-                  : 'GAS_WEBAPP_URLをシークレットに設定すると有効になります'
-              }
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-3 text-xs font-semibold text-white disabled:opacity-45 whitespace-nowrap transition-colors"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>freee同期</span>
-            </button>
-          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label="並べ替え"
+              >
+                {(
+                  [
+                    {key: 'date', label: '日付'},
+                    {key: 'payerName', label: '振込名'},
+                    {key: 'memberFurigana', label: '会員名ふりがな'},
+                  ] as const
+                ).map((opt) => {
+                  const active = paymentSortKey === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => handleSelectPaymentSort(opt.key)}
+                      className={`min-h-[30px] inline-flex items-center gap-1 rounded border px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'border-[#D45D79] bg-[#FDEBF0] text-[#9E3651] dark:border-[#F29EB2] dark:bg-[#3A232B] dark:text-[#F29EB2]'
+                          : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active ? (
+                        paymentSortDir === 'asc' ? (
+                          <ArrowUp className="w-3 h-3 shrink-0" />
+                        ) : (
+                          <ArrowDown className="w-3 h-3 shrink-0" />
+                        )
+                      ) : (
+                        <ArrowUpDown className="w-3 h-3 shrink-0 opacity-50" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isDevMode && deletedPaymentsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleted((v) => !v)}
+                  className={`min-h-[30px] inline-flex items-center gap-1 rounded border px-2.5 text-xs font-semibold whitespace-nowrap ${
+                    showDeleted
+                      ? 'border-[#C9B3E3] bg-[#F5EFFB] text-[#7C58A6] dark:border-[#6A518B] dark:bg-[#312442] dark:text-[#D1B7F0]'
+                      : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] text-[#6E5660] dark:text-[#CBB6BE]'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>
+                    {showDeleted ? '削除済みを隠す' : `削除済みを表示 (${deletedPaymentsCount}件)`}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="hidden md:block text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
+              入金一覧
+            </h1>
+
+            <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+              <button
+                type="button"
+                onClick={handleRunFreeeSync}
+                disabled={!gasConfigured}
+                title={
+                  gasConfigured
+                    ? 'GAS経由でfreee入金同期を実行'
+                    : 'GAS_WEBAPP_URLをシークレットに設定すると有効になります'
+                }
+                className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-2.5 text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] disabled:opacity-45 whitespace-nowrap transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>freeeから取得</span>
+              </button>
+
+              <button
+                type="button"
+                title="新規登録"
+                aria-label="新規登録"
+                onClick={() =>
+                  setEditingPayment({
+                    recordId: '',
+                    memberNo: activeMembers[0]?.memberNo || '',
+                    date: new Date().toISOString().slice(0, 10),
+                    type: '入金',
+                    paymentMethod: '銀行振込',
+                    payerName: '',
+                    amount: '',
+                    memo: '',
+                  })
+                }
+                className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>新規登録</span>
+              </button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center justify-end md:justify-between gap-2">
+          <div className="hidden md:block">
+            <h1 className="text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
+              券売一覧
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {isDevMode && currentDeletedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowDeleted((v) => !v)}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded border px-2.5 text-xs font-semibold whitespace-nowrap ${
+                  showDeleted
+                    ? 'border-[#C9B3E3] bg-[#F5EFFB] text-[#7C58A6] dark:border-[#6A518B] dark:bg-[#312442] dark:text-[#D1B7F0]'
+                    : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] text-[#6E5660] dark:text-[#CBB6BE]'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>
+                  {showDeleted ? '削除済みを隠す' : `削除済みを表示 (${currentDeletedCount}件)`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openNewTicketModal()}
@@ -1185,84 +1322,22 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>チケットを発行</span>
             </button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {viewMode === 'payments' ? (
         <div className="space-y-3 min-w-0">
           {/* Editable Payments List */}
           <div className="rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold flex items-center gap-1.5 text-[#3A2930] dark:text-[#F7EDF0]">
-                <Wallet className="w-4 h-4 text-[#B94462] dark:text-[#F29EB2]" />
-                <span>入金一覧</span>
-              </h2>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div
-                  className="inline-flex flex-wrap items-center gap-1"
-                  role="group"
-                  aria-label="並べ替え"
-                >
-                  {(
-                    [
-                      {key: 'date', label: '日付'},
-                      {key: 'payerName', label: '振込名'},
-                      {key: 'memberFurigana', label: '会員名ふりがな'},
-                    ] as const
-                  ).map((opt) => {
-                    const active = paymentSortKey === opt.key;
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => handleSelectPaymentSort(opt.key)}
-                        className={`min-h-[30px] inline-flex items-center gap-1 rounded border px-2 text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                          active
-                            ? 'border-[#D45D79] bg-[#FCEEF2] text-[#B94462] dark:border-[#F29EB2] dark:bg-[#3A232B] dark:text-[#F7EDF0]'
-                            : 'border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#1E161A] text-[#6E5660] dark:text-[#CBB6BE] hover:bg-[#FFF7F9] dark:hover:bg-[#32262C]'
-                        }`}
-                      >
-                        <span>{opt.label}</span>
-                        {active ? (
-                          paymentSortDir === 'asc' ? (
-                            <ArrowUp className="w-3 h-3 shrink-0" />
-                          ) : (
-                            <ArrowDown className="w-3 h-3 shrink-0" />
-                          )
-                        ) : (
-                          <ArrowUpDown className="w-3 h-3 shrink-0 opacity-50" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  title="追加"
-                  aria-label="追加"
-                  onClick={() =>
-                    setEditingPayment({
-                      recordId: '',
-                      memberNo: activeMembers[0]?.memberNo || '',
-                      date: new Date().toISOString().slice(0, 10),
-                      type: '入金',
-                      paymentMethod: '銀行振込',
-                      payerName: '',
-                      amount: '',
-                      memo: '',
-                    })
-                  }
-                  className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFF7F9] dark:bg-[#32262C] text-[#B94462] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#3D2F36]"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
             {visiblePayments.length === 0 ? (
-              <p className="mt-2.5 text-xs text-[#8C727D]">入金・返金履歴はまだありません</p>
+              <p className="text-xs text-[#8C727D]">
+                {paymentSearch.trim()
+                  ? '該当する入金が見つかりません'
+                  : '入金・返金履歴はまだありません'}
+              </p>
             ) : (
-              <div className="mt-2.5 divide-y divide-[#F7E5EC] dark:divide-[#382B31]">
+              <div className="divide-y divide-[#F7E5EC] dark:divide-[#382B31]">
                 {visiblePayments.map((p) => {
                   const linkedTicketSummaries = summarizeLinkedTickets(p);
                   const isUnlinked = !p.memberNo;

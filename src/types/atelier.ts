@@ -1,6 +1,6 @@
 export const APP_NAME = 'アトリエさんα';
 // アプリ変更ごとに 0.1 刻みで更新
-export const BASE_VERSION = 1.4;
+export const BASE_VERSION = 2.4;
 export const VERSION_STEP = 0.1;
 
 export type ThemeMode = 'light' | 'dark';
@@ -181,6 +181,15 @@ export interface MemberProfile {
   hasPassword?: boolean;
   sortOrder: number;
   deleted?: boolean;
+}
+
+export interface MemberNoCascadeSummary {
+  familyMembers: number;
+  payments: number;
+  tickets: number;
+  attendances: number;
+  staff: number;
+  otherSheets: number;
 }
 
 export type PaymentMethod = '銀行振込' | '現金' | '';
