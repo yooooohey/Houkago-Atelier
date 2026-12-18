@@ -261,6 +261,7 @@ function getAllowedCorsOrigins(): Set<string> {
   const origins = new Set<string>([
     'https://asovivart.or.jp',
     'https://www.asovivart.or.jp',
+    'https://yooooohey.github.io',
   ]);
   const envAllowed = String(process.env.ALLOWED_ORIGINS || '').trim();
   if (envAllowed) {

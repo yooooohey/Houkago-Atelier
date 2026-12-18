@@ -44,7 +44,7 @@ jobs:
       - name: Generate Apache .htaccess for Sakura Rental Server
         run: |
           cat << 'EOF' > dist/.htaccess
-          Options -Indexes
+          DirectoryIndex index.html
           RewriteEngine On
           RewriteBase /Houkago-Atelier/
 
@@ -122,6 +122,8 @@ jobs:
             -e "ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes" \
             dist/ \
             "${SAKURA_USER}@${SAKURA_HOST}:${SAKURA_REMOTE_DIR}/"
+          echo "=== Deployed files on Sakura ==="
+          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "ls -la '${SAKURA_REMOTE_DIR}/index.html' '${SAKURA_REMOTE_DIR}/.htaccess'"
 
       - name: Clean up SSH key
         if: always()
