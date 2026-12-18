@@ -41,24 +41,10 @@ jobs:
           DISABLE_HMR: 'true'
         run: npm run build
 
-      - name: Generate Apache .htaccess for Sakura Rental Server
+      - name: Generate minimal Sakura-safe .htaccess
         run: |
           cat << 'EOF' > dist/.htaccess
           DirectoryIndex index.html
-          RewriteEngine On
-          RewriteBase /Houkago-Atelier/
-
-          # 実ファイル・実ディレクトリはそのまま配信、それ以外は SPA の index.html へ
-          RewriteCond %{REQUEST_FILENAME} !-f
-          RewriteCond %{REQUEST_FILENAME} !-d
-          RewriteRule . /Houkago-Atelier/index.html [L]
-
-          # PWA の更新反映を確実にするため HTML / Service Worker / Manifest はキャッシュしない
-          <IfModule mod_headers.c>
-            <FilesMatch "^(index\.html|sw\.js|registerSW\.js|manifest\.webmanifest)$">
-              Header set Cache-Control "no-cache, no-store, must-revalidate"
-            </FilesMatch>
-          </IfModule>
           EOF
           # さくらサーバーの Apache が読み込めるパーミッション（ディレクトリ755 / ファイル644）へ統一
           find dist -type d -exec chmod 755 {} +
@@ -123,7 +109,10 @@ jobs:
             dist/ \
             "${SAKURA_USER}@${SAKURA_HOST}:${SAKURA_REMOTE_DIR}/"
           echo "=== Fix permissions & verify deployed files on Sakura ==="
-          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "chmod 755 '${SAKURA_REMOTE_DIR}' && find '${SAKURA_REMOTE_DIR}' -type d -exec chmod 755 {} + && find '${SAKURA_REMOTE_DIR}' -type f -exec chmod 644 {} + && ls -ld '${SAKURA_REMOTE_DIR}' && ls -la '${SAKURA_REMOTE_DIR}/index.html' '${SAKURA_REMOTE_DIR}/.htaccess'"
+          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "chmod 755 '${SAKURA_REMOTE_DIR}' && find '${SAKURA_REMOTE_DIR}' -type d -exec chmod 755 {} + && find '${SAKURA_REMOTE_DIR}' -type f -exec chmod 644 {} + && ls -ld '${SAKURA_REMOTE_DIR}' && ls -la '${SAKURA_REMOTE_DIR}'"
+          echo "=== HTTP check ==="
+          curl -sI https://asovivart.or.jp/Houkago-Atelier/ | head -n 5 || true
+          curl -sI https://asovivart.or.jp/Houkago-Atelier/index.html | head -n 5 || true
 
       - name: Clean up SSH key
         if: always()
