@@ -48,10 +48,6 @@ jobs:
           RewriteEngine On
           RewriteBase /Houkago-Atelier/
 
-          # HTTPS へ統一
-          RewriteCond %{HTTPS} off
-          RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
-
           # 実ファイル・実ディレクトリはそのまま配信、それ以外は SPA の index.html へ
           RewriteCond %{REQUEST_FILENAME} !-f
           RewriteCond %{REQUEST_FILENAME} !-d
@@ -64,6 +60,9 @@ jobs:
             </FilesMatch>
           </IfModule>
           EOF
+          # さくらサーバーの Apache が読み込めるパーミッション（ディレクトリ755 / ファイル644）へ統一
+          find dist -type d -exec chmod 755 {} +
+          find dist -type f -exec chmod 644 {} +
 
       - name: Validate required Sakura SSH secrets
         env:
@@ -117,13 +116,14 @@ jobs:
           SAKURA_USER: ${{ secrets.SAKURA_USER }}
           SAKURA_REMOTE_DIR: ${{ secrets.SAKURA_REMOTE_DIR }}
         run: |
-          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "mkdir -p '${SAKURA_REMOTE_DIR}'"
+          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "mkdir -p '${SAKURA_REMOTE_DIR}' && chmod 755 '${SAKURA_REMOTE_DIR}'"
           rsync -avz --delete --checksum \
+            --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r \
             -e "ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes" \
             dist/ \
             "${SAKURA_USER}@${SAKURA_HOST}:${SAKURA_REMOTE_DIR}/"
-          echo "=== Deployed files on Sakura ==="
-          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "ls -la '${SAKURA_REMOTE_DIR}/index.html' '${SAKURA_REMOTE_DIR}/.htaccess'"
+          echo "=== Fix permissions & verify deployed files on Sakura ==="
+          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${SAKURA_USER}@${SAKURA_HOST}" "chmod 755 '${SAKURA_REMOTE_DIR}' && find '${SAKURA_REMOTE_DIR}' -type d -exec chmod 755 {} + && find '${SAKURA_REMOTE_DIR}' -type f -exec chmod 644 {} + && ls -ld '${SAKURA_REMOTE_DIR}' && ls -la '${SAKURA_REMOTE_DIR}/index.html' '${SAKURA_REMOTE_DIR}/.htaccess'"
 
       - name: Clean up SSH key
         if: always()
