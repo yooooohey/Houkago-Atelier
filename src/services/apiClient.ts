@@ -1,5 +1,8 @@
 import {getAccessToken} from './firebaseAuth';
 import type {
+  ContactDirection,
+  ContactMethod,
+  ContactRecord,
   DeviceAuthStatus,
   DriveMediaItem,
   FormDuplicateAlert,
@@ -7,6 +10,7 @@ import type {
   FreeeImportResult,
   FreeeImportSelectionItem,
   FreeePreviewResult,
+  LineFriendRecord,
   MemberProfile,
   ScheduleSession,
   SchoolRecord,
@@ -188,6 +192,7 @@ export const saveMemberProfile = (
       payments: number;
       tickets: number;
       attendances: number;
+      contacts?: number;
       staff: number;
       otherSheets: number;
     };
@@ -317,6 +322,47 @@ export const saveAttendanceRecord = (payload: {
   requestJson<{ok: boolean; attendanceId: string}>('/api/workspace/attendance/save', {
     method: 'POST',
     body: payload,
+    requireGoogle: true,
+  });
+
+export const saveContactRecord = (payload: {
+  contactId?: string;
+  memberNo: string;
+  contactDateTime: string;
+  method: ContactMethod;
+  direction: ContactDirection;
+  senderName: string;
+  staffName: string;
+  content: string;
+  memo: string;
+  actor: string;
+  sendToLine?: boolean;
+}) =>
+  requestJson<{
+    ok: boolean;
+    contactId: string;
+    contact?: ContactRecord;
+    lineSent?: boolean;
+    needsGasUpdate?: boolean;
+  }>('/api/workspace/contacts/save', {
+    method: 'POST',
+    body: payload,
+    requireGoogle: true,
+  });
+
+export const syncLineFriends = (actor: string) =>
+  requestJson<{
+    ok: boolean;
+    fetchedCount?: number;
+    addedCount?: number;
+    totalCount?: number;
+    lineFriends?: LineFriendRecord[];
+    requiresVerifiedAccount?: boolean;
+    existingCount?: number;
+    error?: string;
+  }>('/api/workspace/line/sync-friends', {
+    method: 'POST',
+    body: {actor},
     requireGoogle: true,
   });
 
@@ -479,6 +525,7 @@ export const updateDriveMediaTags = (
 const MEDIA_CACHE_NAME = 'atelier-media-cache-v1';
 const MAX_CONCURRENT_MEDIA_FETCHES = 4;
 const mediaBlobCache = new Map<string, string>();
+const mediaMimeCache = new Map<string, string>();
 const mediaInFlight = new Map<string, Promise<string | null>>();
 let activeMediaFetches = 0;
 const mediaFetchQueue: Array<() => void> = [];
@@ -516,6 +563,11 @@ export function getCachedDriveFileObjectUrl(
   return null;
 }
 
+export function getCachedDriveFileMimeType(fileId: string): string | null {
+  if (!fileId) return null;
+  return mediaMimeCache.get(fileId) || null;
+}
+
 export function prewarmDriveMediaObjectUrl(
   fileId: string,
   blob: Blob,
@@ -523,6 +575,9 @@ export function prewarmDriveMediaObjectUrl(
 ): string {
   const url = URL.createObjectURL(blob);
   mediaBlobCache.set(`${fileId}:${size}`, url);
+  if (blob.type && (size === 'full' || !mediaMimeCache.has(fileId))) {
+    mediaMimeCache.set(fileId, blob.type);
+  }
   if (size === 'full' && !mediaBlobCache.has(`${fileId}:thumb`)) {
     mediaBlobCache.set(`${fileId}:thumb`, url);
   }
@@ -553,6 +608,9 @@ export async function fetchDriveFileObjectUrl(
           const blob = await cachedResp.blob();
           const objUrl = URL.createObjectURL(blob);
           mediaBlobCache.set(key, objUrl);
+          if (blob.type && (size === 'full' || !mediaMimeCache.has(fileId))) {
+            mediaMimeCache.set(fileId, blob.type);
+          }
           return objUrl;
         }
       } catch {
@@ -591,6 +649,9 @@ export async function fetchDriveFileObjectUrl(
         const blob = await res.blob();
         const objUrl = URL.createObjectURL(blob);
         mediaBlobCache.set(key, objUrl);
+        if (blob.type && (size === 'full' || !mediaMimeCache.has(fileId))) {
+          mediaMimeCache.set(fileId, blob.type);
+        }
         if (size === 'full' && !mediaBlobCache.has(`${fileId}:thumb`)) {
           mediaBlobCache.set(`${fileId}:thumb`, objUrl);
         }
@@ -616,6 +677,7 @@ export function clearDriveMediaCache(): void {
     }
   }
   mediaBlobCache.clear();
+  mediaMimeCache.clear();
   mediaInFlight.clear();
   if (typeof window !== 'undefined' && 'caches' in window) {
     window.caches.delete(MEDIA_CACHE_NAME).catch(() => undefined);

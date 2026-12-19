@@ -4,7 +4,9 @@ import {
   ClipboardList,
   Code2,
   Copy,
+  Loader2,
   LogOut,
+  MessageCircle,
   Moon,
   Settings2,
   Shield,
@@ -13,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {PWAInstallButton} from './PWAInstallButton';
-import {revealGasCode} from '../services/apiClient';
+import {ApiError, revealGasCode, syncLineFriends} from '../services/apiClient';
 import {APP_NAME, type TextSize, type ThemeMode, type ViewRole} from '../types/atelier';
 
 interface SettingsDrawerProps {
@@ -45,6 +47,7 @@ interface SettingsDrawerProps {
   autoOpenGasModal?: boolean;
   onGasModalOpened?: () => void;
   onOpenAdminModal?: (target: 'staff' | 'ticketMaster' | 'logs') => void;
+  onRefreshWorkspace?: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -77,6 +80,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   autoOpenGasModal = false,
   onGasModalOpened,
   onOpenAdminModal,
+  onRefreshWorkspace,
   onNotify,
 }) => {
   // GAS Code modal (passwordless direct copy for Developer ID 99; passcode 8800 for others)
@@ -85,6 +89,33 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [pendingCopyCode, setPendingCopyCode] = useState<string | null>(null);
   const [gasError, setGasError] = useState('');
   const [gasLoading, setGasLoading] = useState(false);
+  const [syncingLineFriends, setSyncingLineFriends] = useState(false);
+
+  const handleSyncLineFriends = async () => {
+    if (syncingLineFriends) return;
+    setSyncingLineFriends(true);
+    try {
+      const res = await syncLineFriends(staffActorName || 'スタッフ');
+      if (res.ok) {
+        onNotify(
+          `LINE友だち一覧をマスタ「LINE」シートへ書き出しました（新規 ${res.addedCount ?? 0}件 / 合計 ${res.totalCount ?? 0}件）`,
+        );
+        if (onRefreshWorkspace) {
+          await onRefreshWorkspace();
+        }
+      } else {
+        onNotify(res.error || 'LINE友だち一覧の書き出しに失敗しました');
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.needsGasUpdate) {
+        onNotify('GASコードの更新が必要です（設定→GASコードをコピー→再デプロイしてください）');
+      } else {
+        onNotify(err instanceof Error ? err.message : 'LINE友だち一覧の書き出しに失敗しました');
+      }
+    } finally {
+      setSyncingLineFriends(false);
+    }
+  };
 
   const copyTextSilently = async (text: string): Promise<boolean> => {
     try {
@@ -351,6 +382,26 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   <span className="inline-flex items-center gap-2">
                     <Settings2 className="w-4 h-4 text-[#B94462] dark:text-[#F29EB2]" />
                     <span>チケットマスタ</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-[#8C727D] dark:text-[#A48E96]" />
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingLineFriends}
+                  onClick={handleSyncLineFriends}
+                  className="w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[#3A2930] dark:text-[#F7EDF0] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] disabled:opacity-60 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {syncingLineFriends ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#06C755]" />
+                    ) : (
+                      <MessageCircle className="w-4 h-4 text-[#06C755]" />
+                    )}
+                    <span>
+                      {syncingLineFriends
+                        ? 'LINE友だち一覧を書き出し中…'
+                        : 'LINE友だち一覧をマスタへ書き出す'}
+                    </span>
                   </span>
                   <ChevronRight className="w-4 h-4 text-[#8C727D] dark:text-[#A48E96]" />
                 </button>

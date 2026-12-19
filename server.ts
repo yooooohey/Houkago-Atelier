@@ -30,12 +30,16 @@ import {
 import type {
   ActivityLog,
   AttendanceRecord,
+  ContactDirection,
+  ContactMethod,
+  ContactRecord,
   DriveMediaItem,
   FormDuplicateAlert,
   FormFieldDiff,
   FormPreviewResult,
   FormSyncNewCandidate,
   FormSyncUpdateCandidate,
+  LineFriendRecord,
   MemberNoCascadeSummary,
   MemberProfile,
   PaymentRecord,
@@ -607,6 +611,8 @@ const PROFILE_HEADERS = [
   '保険料／初回利用料払い込み',
   '保険登録',
   'LINE ID',
+  'LINE表示名',
+  'LINE_USER_ID',
   '一人登所',
   '保険備考',
   'メモ',
@@ -629,9 +635,24 @@ const PAYMENT_HEADERS = [
 ];
 const TICKET_HEADERS = ['チケットID', '会員番号', 'チケット種別', '有効期限', '残り回数', '使用日', '金額', 'メモ', '削除フラグ'];
 const ATTENDANCE_HEADERS = ['参加ID', '会員番号', '参加日', '参加者名', 'メモ', '削除フラグ'];
+const CONTACT_HEADERS = [
+  '連絡ID',
+  '会員番号',
+  '連絡日時',
+  '連絡方法',
+  '受発信',
+  '会話の相手',
+  '対応スタッフ',
+  '内容',
+  'メモ',
+  '削除フラグ',
+];
+const CONTACT_METHOD_SET = new Set<string>(['LINE', '電話', '対面', 'Instagram', 'メール', 'アプリ']);
+const CONTACT_DIRECTION_SET = new Set<string>(['受信', '発信']);
 const STAFF_HEADERS = ['スタッフID', 'スタッフ区分', 'パスワード', '名前', 'サムネイル', 'スタッフ会員', '表示順', '削除フラグ'];
 const SCHOOL_HEADERS = ['学校・園名', '呼称', '住所', '電話番号', '種別', '自治体', '削除フラグ'];
 const TICKET_MASTER_HEADERS = ['チケット名', '利用可能時間枠', '使用可能回数', '有効期限', '価格', '削除フラグ'];
+const LINE_FRIEND_HEADERS = ['表示名', 'LINE ID', 'LINE_USER_ID'];
 const SCHEDULE_HEADERS = [
   'スケジュールID',
   '日時',
@@ -641,7 +662,6 @@ const SCHEDULE_HEADERS = [
   '参加者氏名',
   '待機者氏名',
   'スタッフ氏名',
-  'メディア',
   '告知文',
   '告知リンクURL',
   'メモ',
@@ -660,6 +680,7 @@ const SESSION_RECORD_HEADERS = [
   'メモ',
   '削除フラグ',
 ];
+const MEDIA_TAG_HEADERS = ['ファイルID', 'タグ', '更新日時'];
 const LOG_HEADERS = ['日時', '操作者', 'カテゴリ', '操作', '詳細'];
 
 function parseBoolFlag(raw: unknown): boolean {
@@ -700,45 +721,440 @@ async function googleFetch(url: string, accessToken: string, init?: RequestInit)
 }
 
 const MEMBER_SHEET_TITLE = '会員名簿';
-const MEMBER_SHEET_LEGACY_TITLES = ['シート1', 'Sheet1', 'プロフィール'];
+const MEMBER_SHEET_LEGACY_TITLES = ['シート1', 'Sheet1', 'プロフィール', '会員一覧'];
 const PAYMENT_SHEET_TITLE = '入金一覧';
 const PAYMENT_SHEET_LEGACY_TITLES = ['入金返金履歴', '入金履歴'];
 const TICKET_SHEET_TITLE = '券売一覧';
 const TICKET_SHEET_LEGACY_TITLES = ['チケット購入履歴', 'チケット履歴'];
+const ATTENDANCE_SHEET_TITLE = '参加履歴';
+const ATTENDANCE_SHEET_LEGACY_TITLES = ['出席履歴'];
+const CONTACT_SHEET_TITLE = '連絡一覧';
+const CONTACT_SHEET_LEGACY_TITLES = ['連絡帳', '連絡履歴'];
+const STAFF_SHEET_TITLE = 'スタッフ';
+const STAFF_SHEET_LEGACY_TITLES = ['スタッフマスタ', 'スタッフ一覧'];
+const SCHOOL_SHEET_TITLE = '学校';
+const SCHOOL_SHEET_LEGACY_TITLES = ['学校マスタ', '学校一覧'];
+const TICKET_MASTER_SHEET_TITLE = 'チケット';
+const TICKET_MASTER_SHEET_LEGACY_TITLES = ['チケットマスタ', 'チケット一覧'];
+const LINE_FRIEND_SHEET_TITLE = 'LINE';
+const LINE_FRIEND_SHEET_LEGACY_TITLES = ['LINE友だち', 'LINE友達', 'LINE一覧'];
 const BOOKING_SHEET_TITLE = '予約帳';
 const BOOKING_SHEET_LEGACY_TITLES = ['予約表', 'シート1', 'Sheet1', 'スケジュール'];
 const SESSION_RECORD_SHEET_TITLE = '開室録';
 const SESSION_RECORD_SHEET_LEGACY_TITLES = ['開催記録'];
+const MEDIA_TAG_SHEET_TITLE = 'メディアタグ';
+const MEDIA_TAG_SHEET_LEGACY_TITLES = ['ドライブタグ'];
+const LOG_SHEET_TITLE = '操作変更履歴';
+const LOG_SHEET_LEGACY_TITLES = ['操作ログ', 'ログ', 'シート1', 'Sheet1'];
+
+const SHEET_ROLE_META_KEY = 'atelier_sheet_role';
+const COL_META_KEY = 'atelier_col';
+
+type SheetRoleKey =
+  | 'profile'
+  | 'payment'
+  | 'ticket'
+  | 'attendance'
+  | 'contact'
+  | 'staff'
+  | 'school'
+  | 'ticketMaster'
+  | 'lineFriend'
+  | 'schedule'
+  | 'sessionRecord'
+  | 'mediaTag'
+  | 'log';
+
+interface SheetSchemaDef {
+  role: SheetRoleKey;
+  defaultTitle: string;
+  aliases: string[];
+  headers: string[];
+  primaryKey: string;
+  uniqueHeaders: string[];
+  colAliases: Record<string, string[]>;
+}
+
+const SHEET_SCHEMAS: Record<SheetRoleKey, SheetSchemaDef> = {
+  profile: {
+    role: 'profile',
+    defaultTitle: MEMBER_SHEET_TITLE,
+    aliases: MEMBER_SHEET_LEGACY_TITLES,
+    headers: PROFILE_HEADERS,
+    primaryKey: '会員番号',
+    uniqueHeaders: [
+      'お子さまの姓',
+      'お子さまの名',
+      'お子さまの名前',
+      'おうちの方の氏名',
+      '保護者氏名',
+      'LINE ID',
+      'LINE表示名',
+      'LINE_USER_ID',
+    ],
+    colAliases: {
+      お子さまの姓: ['姓'],
+      お子さまの名: ['名'],
+      姓ふりがな: ['ふりがな（せい）', 'せい'],
+      名ふりがな: ['ふりがな（めい）', 'めい'],
+      おうちの方の氏名: ['保護者氏名'],
+      LINE表示名: ['LINE名', 'LINEアカウント名'],
+      LINE_USER_ID: ['LINE User ID', 'LINEユーザーID', 'userId'],
+      メモ: ['管理メモ'],
+      家族: ['家族会員'],
+      パスワード: ['PW', 'Password'],
+      削除フラグ: ['削除'],
+    },
+  },
+  payment: {
+    role: 'payment',
+    defaultTitle: PAYMENT_SHEET_TITLE,
+    aliases: PAYMENT_SHEET_LEGACY_TITLES,
+    headers: PAYMENT_HEADERS,
+    primaryKey: '記録ID',
+    uniqueHeaders: ['入金返金区分', '振込名', '振込名（半角カタカナ）'],
+    colAliases: {
+      記録ID: ['ID'],
+      入金返金区分: ['区分'],
+      入金区分: ['支払方法', '決済方法'],
+      振込名: ['振込名（半角カタカナ）', '振込名義'],
+      削除フラグ: ['削除'],
+    },
+  },
+  ticket: {
+    role: 'ticket',
+    defaultTitle: TICKET_SHEET_TITLE,
+    aliases: TICKET_SHEET_LEGACY_TITLES,
+    headers: TICKET_HEADERS,
+    primaryKey: 'チケットID',
+    uniqueHeaders: ['チケットID', 'チケット種別', '残り回数', '使用日'],
+    colAliases: {
+      チケットID: ['ID'],
+      チケット種別: ['種別'],
+      金額: ['価格'],
+      削除フラグ: ['削除'],
+    },
+  },
+  attendance: {
+    role: 'attendance',
+    defaultTitle: ATTENDANCE_SHEET_TITLE,
+    aliases: ATTENDANCE_SHEET_LEGACY_TITLES,
+    headers: ATTENDANCE_HEADERS,
+    primaryKey: '参加ID',
+    uniqueHeaders: ['参加ID', '参加日', '参加者名'],
+    colAliases: {
+      参加ID: ['ID'],
+      参加日: ['日付'],
+      削除フラグ: ['削除'],
+    },
+  },
+  contact: {
+    role: 'contact',
+    defaultTitle: CONTACT_SHEET_TITLE,
+    aliases: CONTACT_SHEET_LEGACY_TITLES,
+    headers: CONTACT_HEADERS,
+    primaryKey: '連絡ID',
+    uniqueHeaders: ['連絡ID', '連絡日時', '連絡方法', '受発信', '会話の相手', '連絡してきた人物名前', '対応スタッフ'],
+    colAliases: {
+      連絡ID: ['ID'],
+      連絡日時: ['日時', '日付'],
+      連絡方法: ['方法', '手段'],
+      受発信: ['送受信', '区分', '方向'],
+      会話の相手: ['連絡してきた人物名前', '連絡者', '送信者', '相手'],
+      対応スタッフ: ['スタッフ', '担当者'],
+      内容: ['本文', 'メッセージ'],
+      削除フラグ: ['削除'],
+    },
+  },
+  staff: {
+    role: 'staff',
+    defaultTitle: STAFF_SHEET_TITLE,
+    aliases: STAFF_SHEET_LEGACY_TITLES,
+    headers: STAFF_HEADERS,
+    primaryKey: 'スタッフID',
+    uniqueHeaders: ['スタッフID', 'スタッフ区分', 'スタッフ会員'],
+    colAliases: {
+      スタッフID: ['スタッフ番号', 'ID'],
+      スタッフ区分: ['区分', '役割'],
+      パスワード: ['PW', 'Password'],
+      名前: ['氏名', 'スタッフ名'],
+      スタッフ会員: ['会員番号'],
+      削除フラグ: ['削除'],
+    },
+  },
+  school: {
+    role: 'school',
+    defaultTitle: SCHOOL_SHEET_TITLE,
+    aliases: SCHOOL_SHEET_LEGACY_TITLES,
+    headers: SCHOOL_HEADERS,
+    primaryKey: '学校・園名',
+    uniqueHeaders: ['学校・園名', '呼称', '自治体'],
+    colAliases: {
+      '学校・園名': ['学校名', '名前', '名称'],
+      呼称: ['略称'],
+      住所: ['所在地'],
+      電話番号: ['連絡先', 'TEL'],
+      種別: ['区分'],
+      自治体: ['市区町村'],
+      削除フラグ: ['削除'],
+    },
+  },
+  ticketMaster: {
+    role: 'ticketMaster',
+    defaultTitle: TICKET_MASTER_SHEET_TITLE,
+    aliases: TICKET_MASTER_SHEET_LEGACY_TITLES,
+    headers: TICKET_MASTER_HEADERS,
+    primaryKey: 'チケット名',
+    uniqueHeaders: ['チケット名', '利用可能時間枠', '使用可能回数'],
+    colAliases: {
+      チケット名: ['チケット種別', '名称', '名前'],
+      利用可能時間枠: ['時間枠', '利用時間枠'],
+      使用可能回数: ['回数'],
+      有効期限: ['有効期間', '期限'],
+      価格: ['金額', '料金'],
+      削除フラグ: ['削除'],
+    },
+  },
+  lineFriend: {
+    role: 'lineFriend',
+    defaultTitle: LINE_FRIEND_SHEET_TITLE,
+    aliases: LINE_FRIEND_SHEET_LEGACY_TITLES,
+    headers: LINE_FRIEND_HEADERS,
+    primaryKey: 'LINE_USER_ID',
+    uniqueHeaders: ['LINE_USER_ID', '表示名'],
+    colAliases: {
+      表示名: ['LINE表示名', '名前', 'LINE名'],
+      'LINE ID': ['LINEID'],
+      LINE_USER_ID: ['LINE User ID', 'LINEユーザーID', 'userId'],
+    },
+  },
+  schedule: {
+    role: 'schedule',
+    defaultTitle: BOOKING_SHEET_TITLE,
+    aliases: BOOKING_SHEET_LEGACY_TITLES,
+    headers: SCHEDULE_HEADERS,
+    primaryKey: 'スケジュールID',
+    uniqueHeaders: ['参加枠', '待機枠', '待機者氏名', 'カレンダーID'],
+    colAliases: {
+      スケジュールID: ['ID'],
+      日時: ['日付'],
+      告知リンクURL: ['告知URL'],
+      削除フラグ: ['削除'],
+    },
+  },
+  sessionRecord: {
+    role: 'sessionRecord',
+    defaultTitle: SESSION_RECORD_SHEET_TITLE,
+    aliases: SESSION_RECORD_SHEET_LEGACY_TITLES,
+    headers: SESSION_RECORD_HEADERS,
+    primaryKey: '記録ID',
+    uniqueHeaders: ['スケジュールID', '参加者氏名', 'スタッフ氏名'],
+    colAliases: {
+      記録ID: ['ID'],
+      日時: ['日付'],
+      削除フラグ: ['削除'],
+    },
+  },
+  mediaTag: {
+    role: 'mediaTag',
+    defaultTitle: MEDIA_TAG_SHEET_TITLE,
+    aliases: MEDIA_TAG_SHEET_LEGACY_TITLES,
+    headers: MEDIA_TAG_HEADERS,
+    primaryKey: 'ファイルID',
+    uniqueHeaders: ['ファイルID', 'タグ'],
+    colAliases: {},
+  },
+  log: {
+    role: 'log',
+    defaultTitle: LOG_SHEET_TITLE,
+    aliases: LOG_SHEET_LEGACY_TITLES,
+    headers: LOG_HEADERS,
+    primaryKey: '',
+    uniqueHeaders: ['操作者', 'カテゴリ', '操作', '詳細'],
+    colAliases: {
+      日時: ['タイムスタンプ'],
+    },
+  },
+};
+
+function escapeSheetTitleForA1(sheetTitle: string): string {
+  return `'${String(sheetTitle || '').replace(/'/g, "''")}'`;
+}
+
+function colIndexToLetter(col1: number): string {
+  let s = '';
+  let n = col1;
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
 
 interface SheetTabMeta {
   sheetId: number;
   title: string;
+  role?: SheetRoleKey;
+}
+
+interface ColumnMetaMaps {
+  colToKey: Map<number, string>;
+  keyToCol: Map<string, number>;
+}
+
+interface SpreadsheetStructure {
+  sheets: SheetTabMeta[];
+  colMetaBySheetId: Map<number, ColumnMetaMaps>;
+}
+
+const STRUCTURE_CACHE_TTL_MS = 5_000;
+const spreadsheetStructureCache = new Map<
+  string,
+  {structure: SpreadsheetStructure; expiresAt: number}
+>();
+
+function invalidateSpreadsheetStructureCache(spreadsheetId: string): void {
+  spreadsheetStructureCache.delete(spreadsheetId);
+}
+
+async function getSpreadsheetStructure(
+  spreadsheetId: string,
+  accessToken: string,
+  forceRefresh = false,
+): Promise<SpreadsheetStructure> {
+  if (!forceRefresh) {
+    const cached = spreadsheetStructureCache.get(spreadsheetId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.structure;
+    }
+  }
+
+  const [metaRes, devMetaRes] = await Promise.all([
+    googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(sheetId,title),developerMetadata)`,
+      accessToken,
+    ),
+    googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/developerMetadata:search`,
+      accessToken,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          dataFilters: [
+            {developerMetadataLookup: {metadataKey: SHEET_ROLE_META_KEY}},
+            {developerMetadataLookup: {metadataKey: COL_META_KEY}},
+          ],
+        }),
+      },
+    ).catch(() => null),
+  ]);
+
+  if (metaRes.status === 401) throw Object.assign(new Error('GOOGLE_UNAUTHORIZED'), {status: 401});
+  if (!metaRes.ok) {
+    const txt = await metaRes.text();
+    throw Object.assign(new Error(`Sheets metadata error (${metaRes.status}): ${txt.slice(0, 200)}`), {
+      status: metaRes.status,
+    });
+  }
+
+  const data = (await metaRes.json()) as {
+    sheets?: Array<{
+      properties?: {sheetId?: number; title?: string};
+      developerMetadata?: Array<{metadataKey?: string; metadataValue?: string}>;
+    }>;
+  };
+
+  const roleBySheetId = new Map<number, SheetRoleKey>();
+  const colMetaBySheetId = new Map<number, ColumnMetaMaps>();
+
+  for (const s of data.sheets || []) {
+    const sid = s.properties?.sheetId;
+    if (typeof sid !== 'number') continue;
+    for (const dm of s.developerMetadata || []) {
+      if (dm.metadataKey === SHEET_ROLE_META_KEY && dm.metadataValue) {
+        const val = String(dm.metadataValue).trim() as SheetRoleKey;
+        if (val in SHEET_SCHEMAS) roleBySheetId.set(sid, val);
+      }
+    }
+  }
+
+  if (devMetaRes && devMetaRes.ok) {
+    try {
+      const dmData = (await devMetaRes.json()) as {
+        matchedDeveloperMetadata?: Array<{
+          developerMetadata?: {
+            metadataKey?: string;
+            metadataValue?: string;
+            location?: {
+              sheetId?: number;
+              dimensionRange?: {
+                sheetId?: number;
+                dimension?: string;
+                startIndex?: number;
+                endIndex?: number;
+              };
+            };
+          };
+        }>;
+      };
+      for (const entry of dmData.matchedDeveloperMetadata || []) {
+        const dm = entry.developerMetadata;
+        if (!dm || !dm.metadataKey || !dm.metadataValue) continue;
+        if (dm.metadataKey === SHEET_ROLE_META_KEY && typeof dm.location?.sheetId === 'number') {
+          const val = String(dm.metadataValue).trim() as SheetRoleKey;
+          if (val in SHEET_SCHEMAS) roleBySheetId.set(dm.location.sheetId, val);
+        } else if (
+          dm.metadataKey === COL_META_KEY &&
+          dm.location?.dimensionRange?.dimension === 'COLUMNS' &&
+          typeof dm.location.dimensionRange.sheetId === 'number' &&
+          typeof dm.location.dimensionRange.startIndex === 'number'
+        ) {
+          const sid = dm.location.dimensionRange.sheetId;
+          const col0 = dm.location.dimensionRange.startIndex;
+          const val = String(dm.metadataValue).trim();
+          let maps = colMetaBySheetId.get(sid);
+          if (!maps) {
+            maps = {colToKey: new Map(), keyToCol: new Map()};
+            colMetaBySheetId.set(sid, maps);
+          }
+          if (!maps.colToKey.has(col0) && !maps.keyToCol.has(val)) {
+            maps.colToKey.set(col0, val);
+            maps.keyToCol.set(val, col0);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed developer metadata response
+    }
+  }
+
+  const sheets: SheetTabMeta[] = (data.sheets || [])
+    .filter((s) => typeof s.properties?.sheetId === 'number' && Boolean(s.properties?.title))
+    .map((s) => {
+      const sid = s.properties!.sheetId as number;
+      return {
+        sheetId: sid,
+        title: s.properties!.title as string,
+        role: roleBySheetId.get(sid),
+      };
+    });
+
+  const structure: SpreadsheetStructure = {sheets, colMetaBySheetId};
+  spreadsheetStructureCache.set(spreadsheetId, {
+    structure,
+    expiresAt: Date.now() + STRUCTURE_CACHE_TTL_MS,
+  });
+  return structure;
 }
 
 async function getSheetsMetadata(
   spreadsheetId: string,
   accessToken: string,
 ): Promise<SheetTabMeta[]> {
-  const res = await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`,
-    accessToken,
-  );
-  if (res.status === 401) throw Object.assign(new Error('GOOGLE_UNAUTHORIZED'), {status: 401});
-  if (!res.ok) {
-    const txt = await res.text();
-    throw Object.assign(new Error(`Sheets metadata error (${res.status}): ${txt.slice(0, 200)}`), {
-      status: res.status,
-    });
-  }
-  const data = (await res.json()) as {
-    sheets?: Array<{properties?: {sheetId?: number; title?: string}}>;
-  };
-  return (data.sheets || [])
-    .filter((s) => typeof s.properties?.sheetId === 'number' && Boolean(s.properties?.title))
-    .map((s) => ({
-      sheetId: s.properties!.sheetId as number,
-      title: s.properties!.title as string,
-    }));
+  const struct = await getSpreadsheetStructure(spreadsheetId, accessToken);
+  return struct.sheets;
 }
 
 async function getSheetTitles(spreadsheetId: string, accessToken: string): Promise<string[]> {
@@ -746,31 +1162,232 @@ async function getSheetTitles(spreadsheetId: string, accessToken: string): Promi
   return meta.map((s) => s.title);
 }
 
-async function renameSheetTab(
+async function batchCreateDeveloperMetadata(
+  spreadsheetId: string,
+  requests: Array<Record<string, unknown>>,
+  accessToken: string,
+): Promise<void> {
+  if (requests.length === 0) return;
+  try {
+    const res = await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({requests}),
+      },
+    );
+    if (res.ok) {
+      invalidateSpreadsheetStructureCache(spreadsheetId);
+    }
+  } catch {
+    // Non-fatal on read-only permissions
+  }
+}
+
+async function tagSheetRoleMetadata(
+  spreadsheetId: string,
+  sheetMeta: SheetTabMeta,
+  role: SheetRoleKey,
+  accessToken: string,
+): Promise<void> {
+  if (sheetMeta.role === role) return;
+  await batchCreateDeveloperMetadata(
+    spreadsheetId,
+    [
+      {
+        createDeveloperMetadata: {
+          developerMetadata: {
+            metadataKey: SHEET_ROLE_META_KEY,
+            metadataValue: role,
+            visibility: 'DOCUMENT',
+            location: {sheetId: sheetMeta.sheetId},
+          },
+        },
+      },
+    ],
+    accessToken,
+  );
+  sheetMeta.role = role;
+}
+
+async function tagSheetColumnsMetadata(
   spreadsheetId: string,
   sheetId: number,
-  newTitle: string,
+  col0ToCanonical: Map<number, string>,
   accessToken: string,
-): Promise<boolean> {
-  const res = await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-    accessToken,
-    {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        requests: [
-          {
-            updateSheetProperties: {
-              properties: {sheetId, title: newTitle},
-              fields: 'title',
+): Promise<void> {
+  if (col0ToCanonical.size === 0) return;
+  const requests: Array<Record<string, unknown>> = [];
+  for (const [col0, canonicalKey] of col0ToCanonical.entries()) {
+    requests.push({
+      createDeveloperMetadata: {
+        developerMetadata: {
+          metadataKey: COL_META_KEY,
+          metadataValue: canonicalKey,
+          visibility: 'DOCUMENT',
+          location: {
+            dimensionRange: {
+              sheetId,
+              dimension: 'COLUMNS',
+              startIndex: col0,
+              endIndex: col0 + 1,
             },
           },
-        ],
-      }),
-    },
+        },
+      },
+    });
+  }
+  await batchCreateDeveloperMetadata(spreadsheetId, requests, accessToken);
+}
+
+function inferRoleFromTitleOrHeaders(desiredTitle?: string, headers?: string[]): SheetRoleKey | null {
+  const roles = Object.keys(SHEET_SCHEMAS) as SheetRoleKey[];
+  if (headers && headers.length > 0) {
+    for (const r of roles) {
+      if (SHEET_SCHEMAS[r].headers === headers) return r;
+    }
+    const hJoined = headers.join('|');
+    for (const r of roles) {
+      if (SHEET_SCHEMAS[r].headers.join('|') === hJoined) return r;
+    }
+  }
+  const t = String(desiredTitle || '').trim();
+  if (t) {
+    for (const r of roles) {
+      if (SHEET_SCHEMAS[r].defaultTitle === t) return r;
+    }
+    for (const r of roles) {
+      if (SHEET_SCHEMAS[r].aliases.includes(t)) return r;
+    }
+  }
+  return null;
+}
+
+function buildCanonicalAliasLookup(schema: SheetSchemaDef | null): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!schema) return map;
+  for (const h of schema.headers) {
+    map.set(h, h);
+  }
+  for (const [canonical, aliases] of Object.entries(schema.colAliases)) {
+    for (const al of aliases) {
+      if (!map.has(al)) map.set(al, canonical);
+    }
+  }
+  return map;
+}
+
+function scoreHeaderRowAgainstSchema(
+  headerRow: string[],
+  colMeta: ColumnMetaMaps | undefined,
+  schema: SheetSchemaDef,
+): number {
+  if (!headerRow || headerRow.length === 0) return 0;
+  const lookup = buildCanonicalAliasLookup(schema);
+  const matched = new Set<string>();
+  const uniqueSet = new Set(schema.uniqueHeaders);
+  let uniqueHit = false;
+
+  for (let c = 0; c < headerRow.length; c++) {
+    const key = colMeta?.colToKey.get(c) || String(headerRow[c] || '').trim();
+    if (!key) continue;
+    const canonical = lookup.get(key);
+    if (canonical) matched.add(canonical);
+    if (uniqueSet.has(key) || (canonical && uniqueSet.has(canonical))) {
+      uniqueHit = true;
+    }
+  }
+  if (matched.size === 0) return 0;
+  if (schema.role === 'schedule' && matched.has('記録ID') && !matched.has('参加枠')) return 0;
+  if (schema.role === 'sessionRecord' && matched.has('参加枠')) return 0;
+  if (schema.role === 'payment' && matched.has('スケジュールID')) return 0;
+  if (schema.role === 'sessionRecord' && matched.has('入金返金区分')) return 0;
+
+  return matched.size * 10 + (uniqueHit ? 25 : 0);
+}
+
+async function readRawSheetRows(
+  spreadsheetId: string,
+  sheetTitle: string,
+  accessToken: string,
+  rangeSuffix?: string,
+): Promise<string[][]> {
+  const a1 = rangeSuffix
+    ? `${escapeSheetTitleForA1(sheetTitle)}!${rangeSuffix}`
+    : escapeSheetTitleForA1(sheetTitle);
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1)}`,
+    accessToken,
   );
-  return res.ok;
+  if (res.status === 401) throw Object.assign(new Error('GOOGLE_UNAUTHORIZED'), {status: 401});
+  if (!res.ok) return [];
+  const data = (await res.json()) as {values?: string[][]};
+  return data.values || [];
+}
+
+async function findSheetMetaByRole(
+  spreadsheetId: string,
+  role: SheetRoleKey,
+  accessToken: string,
+): Promise<SheetTabMeta | null> {
+  const schema = SHEET_SCHEMAS[role];
+  const struct = await getSpreadsheetStructure(spreadsheetId, accessToken);
+  const {sheets, colMetaBySheetId} = struct;
+
+  // 1. Immutable Sheet DeveloperMetadata match (survives tab rename & reorder)
+  const byMeta = sheets.find((s) => s.role === role);
+  if (byMeta) return byMeta;
+
+  // 2. Default title or legacy alias match (skipping sheets owned by another role)
+  const nameCandidates = [schema.defaultTitle, ...schema.aliases];
+  for (const name of nameCandidates) {
+    const found = sheets.find((s) => s.title === name && (!s.role || s.role === role));
+    if (found) {
+      if (name === 'シート1' || name === 'Sheet1') {
+        const hdr = await readRawSheetRows(spreadsheetId, found.title, accessToken, '1:1');
+        if (
+          hdr.length > 0 &&
+          hdr[0].some((c) => String(c || '').trim() !== '') &&
+          scoreHeaderRowAgainstSchema(hdr[0], colMetaBySheetId.get(found.sheetId), schema) === 0
+        ) {
+          continue;
+        }
+      }
+      await tagSheetRoleMetadata(spreadsheetId, found, role, accessToken);
+      return found;
+    }
+  }
+
+  // 3. Header / Column-Metadata fingerprint match across all untagged tabs
+  let bestSheet: SheetTabMeta | null = null;
+  let bestScore = 0;
+  for (const s of sheets) {
+    if (s.role && s.role !== role) continue;
+    const hdr = await readRawSheetRows(spreadsheetId, s.title, accessToken, '1:1');
+    if (hdr.length === 0) continue;
+    const score = scoreHeaderRowAgainstSchema(hdr[0], colMetaBySheetId.get(s.sheetId), schema);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSheet = s;
+    }
+  }
+  if (bestSheet && bestScore >= 20) {
+    await tagSheetRoleMetadata(spreadsheetId, bestSheet, role, accessToken);
+    return bestSheet;
+  }
+
+  return null;
+}
+
+async function findSheetTitleByRole(
+  spreadsheetId: string,
+  role: SheetRoleKey,
+  accessToken: string,
+): Promise<string | null> {
+  const found = await findSheetMetaByRole(spreadsheetId, role, accessToken);
+  return found ? found.title : null;
 }
 
 function findSheetTitleByAliases(titles: string[], desiredTitle: string, legacyAliases: string[]): string {
@@ -781,16 +1398,41 @@ function findSheetTitleByAliases(titles: string[], desiredTitle: string, legacyA
   return titles[0] || desiredTitle;
 }
 
-function findOptionalSheetTitleByAliases(
-  titles: string[],
-  desiredTitle: string,
-  legacyAliases: string[],
-): string | null {
-  if (titles.includes(desiredTitle)) return desiredTitle;
-  for (const alias of legacyAliases) {
-    if (titles.includes(alias)) return alias;
+async function findFormResponseSheetTitle(
+  spreadsheetId: string,
+  accessToken: string,
+): Promise<string | null> {
+  const titles = await getSheetTitles(spreadsheetId, accessToken);
+  if (titles.length === 0) return null;
+  if (titles.length === 1) return titles[0];
+
+  let bestTitle: string | null = null;
+  let bestScore = -1;
+  for (const title of titles) {
+    let score = 0;
+    if (/フォーム|form|回答|response/i.test(title)) score += 2;
+    try {
+      const range = encodeURIComponent(`${escapeSheetTitleForA1(title)}!1:1`);
+      const res = await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}`,
+        accessToken,
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {values?: string[][]};
+        const headerRow = (data.values && data.values[0]) || [];
+        const joined = headerRow.map((h) => String(h || '').trim()).join(' ');
+        if (/タイムスタンプ|timestamp/i.test(joined)) score += 10;
+        if (/お子さま|保護者|メールアドレス|ふりがな|生年月日/.test(joined)) score += 6;
+      }
+    } catch {
+      // Ignore per-tab read error
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestTitle = title;
+    }
   }
-  return null;
+  return bestScore > 0 && bestTitle ? bestTitle : titles[0];
 }
 
 async function ensureSheetExists(
@@ -801,54 +1443,75 @@ async function ensureSheetExists(
   fallbackFirstSheet = false,
   legacyAliases: string[] = [],
 ): Promise<string> {
-  const sheets = await getSheetsMetadata(spreadsheetId, accessToken);
-  const titles = sheets.map((s) => s.title);
-  if (titles.includes(desiredTitle)) {
-    // Ensure header row if sheet is empty
-    const firstRow = await readSheetRows(spreadsheetId, desiredTitle, accessToken, 'A1:AZ1');
-    if (firstRow.length === 0) {
-      await writeSheetRange(spreadsheetId, `${desiredTitle}!A1`, [headers], accessToken);
-    }
-    return desiredTitle;
-  }
-
-  // Try matching legacy alias tabs first (e.g. シート1 / 予約帳 -> 予約表 / 会員名簿), then optional first sheet
-  let candidate: SheetTabMeta | undefined;
-  for (const alias of legacyAliases) {
-    const found = sheets.find((s) => s.title === alias);
-    if (found) {
-      candidate = found;
-      break;
-    }
-  }
-  if (!candidate && fallbackFirstSheet && sheets.length > 0) {
-    const first = sheets[0];
-    const firstRow = await readSheetRows(spreadsheetId, first.title, accessToken, 'A1:AZ1');
-    if (firstRow.length === 0 || (firstRow[0] && firstRow[0].includes(headers[0]))) {
-      candidate = first;
-    }
-  }
-
-  if (candidate) {
-    let activeTitle = candidate.title;
-    if (activeTitle !== desiredTitle) {
-      try {
-        const renamed = await renameSheetTab(
+  const role = inferRoleFromTitleOrHeaders(desiredTitle, headers);
+  if (role) {
+    const existing = await findSheetMetaByRole(spreadsheetId, role, accessToken);
+    if (existing) {
+      const firstRow = await readRawSheetRows(spreadsheetId, existing.title, accessToken, '1:1');
+      if (firstRow.length === 0) {
+        await writeSheetRange(
           spreadsheetId,
-          candidate.sheetId,
-          desiredTitle,
+          `${escapeSheetTitleForA1(existing.title)}!A1`,
+          [headers],
           accessToken,
         );
-        if (renamed) activeTitle = desiredTitle;
-      } catch {
-        // Keep existing title if rename is not permitted
+        const colMap = new Map<number, string>();
+        headers.forEach((h, idx) => colMap.set(idx, h));
+        await tagSheetColumnsMetadata(spreadsheetId, existing.sheetId, colMap, accessToken);
+      }
+      return existing.title;
+    }
+
+    // Optional: initialize an untagged completely empty sheet on brand-new spreadsheets (never renames existing tabs!)
+    if (fallbackFirstSheet) {
+      const struct = await getSpreadsheetStructure(spreadsheetId, accessToken);
+      for (const s of struct.sheets) {
+        if (s.role) continue;
+        const firstRow = await readRawSheetRows(spreadsheetId, s.title, accessToken, '1:1');
+        if (firstRow.length === 0) {
+          await writeSheetRange(
+            spreadsheetId,
+            `${escapeSheetTitleForA1(s.title)}!A1`,
+            [headers],
+            accessToken,
+          );
+          await tagSheetRoleMetadata(spreadsheetId, s, role, accessToken);
+          const colMap = new Map<number, string>();
+          headers.forEach((h, idx) => colMap.set(idx, h));
+          await tagSheetColumnsMetadata(spreadsheetId, s.sheetId, colMap, accessToken);
+          return s.title;
+        }
       }
     }
-    const firstRow = await readSheetRows(spreadsheetId, activeTitle, accessToken, 'A1:AZ1');
-    if (firstRow.length === 0) {
-      await writeSheetRange(spreadsheetId, `${activeTitle}!A1`, [headers], accessToken);
+  } else {
+    const sheets = await getSheetsMetadata(spreadsheetId, accessToken);
+    const titles = sheets.map((s) => s.title);
+    if (titles.includes(desiredTitle)) {
+      const firstRow = await readRawSheetRows(spreadsheetId, desiredTitle, accessToken, '1:1');
+      if (firstRow.length === 0) {
+        await writeSheetRange(
+          spreadsheetId,
+          `${escapeSheetTitleForA1(desiredTitle)}!A1`,
+          [headers],
+          accessToken,
+        );
+      }
+      return desiredTitle;
     }
-    return activeTitle;
+    for (const alias of legacyAliases) {
+      if (titles.includes(alias)) {
+        const firstRow = await readRawSheetRows(spreadsheetId, alias, accessToken, '1:1');
+        if (firstRow.length === 0) {
+          await writeSheetRange(
+            spreadsheetId,
+            `${escapeSheetTitleForA1(alias)}!A1`,
+            [headers],
+            accessToken,
+          );
+        }
+        return alias;
+      }
+    }
   }
 
   // Create the sheet tab via batchUpdate
@@ -864,11 +1527,34 @@ async function ensureSheetExists(
     },
   );
   if (!addRes.ok) {
-    // Fallback to first sheet if creation fails
-    if (titles.length > 0) return titles[0];
+    const sheets = await getSheetsMetadata(spreadsheetId, accessToken);
+    if (sheets.length > 0) return sheets[0].title;
     throw new Error('Failed to create sheet tab');
   }
-  await writeSheetRange(spreadsheetId, `${desiredTitle}!A1`, [headers], accessToken);
+  invalidateSpreadsheetStructureCache(spreadsheetId);
+  const addJson = (await addRes.json().catch(() => ({}))) as {
+    replies?: Array<{addSheet?: {properties?: {sheetId?: number; title?: string}}}>;
+  };
+  const createdSheetId = addJson.replies?.[0]?.addSheet?.properties?.sheetId;
+  await writeSheetRange(
+    spreadsheetId,
+    `${escapeSheetTitleForA1(desiredTitle)}!A1`,
+    [headers],
+    accessToken,
+  );
+  if (typeof createdSheetId === 'number') {
+    if (role) {
+      await tagSheetRoleMetadata(
+        spreadsheetId,
+        {sheetId: createdSheetId, title: desiredTitle},
+        role,
+        accessToken,
+      );
+    }
+    const colMap = new Map<number, string>();
+    headers.forEach((h, idx) => colMap.set(idx, h));
+    await tagSheetColumnsMetadata(spreadsheetId, createdSheetId, colMap, accessToken);
+  }
   return desiredTitle;
 }
 
@@ -876,17 +1562,55 @@ async function readSheetRows(
   spreadsheetId: string,
   sheetTitle: string,
   accessToken: string,
-  rangeSuffix = 'A1:AZ1000',
+  rangeSuffix?: string,
 ): Promise<string[][]> {
-  const encodedRange = encodeURIComponent(`'${sheetTitle}'!${rangeSuffix}`);
-  const res = await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodedRange}`,
-    accessToken,
-  );
-  if (res.status === 401) throw Object.assign(new Error('GOOGLE_UNAUTHORIZED'), {status: 401});
-  if (!res.ok) return [];
-  const data = (await res.json()) as {values?: string[][]};
-  return data.values || [];
+  const rawRows = await readRawSheetRows(spreadsheetId, sheetTitle, accessToken, rangeSuffix);
+  if (rawRows.length === 0 || rangeSuffix) return rawRows;
+
+  try {
+    const struct = await getSpreadsheetStructure(spreadsheetId, accessToken);
+    const sheetMeta = struct.sheets.find((s) => s.title === sheetTitle);
+    const colMeta = sheetMeta ? struct.colMetaBySheetId.get(sheetMeta.sheetId) : undefined;
+    const rawHeaders = rawRows[0] || [];
+
+    let schema: SheetSchemaDef | null = sheetMeta?.role ? SHEET_SCHEMAS[sheetMeta.role] : null;
+    if (!schema) {
+      let bestScore = 0;
+      for (const sc of Object.values(SHEET_SCHEMAS)) {
+        const score = scoreHeaderRowAgainstSchema(rawHeaders, colMeta, sc);
+        if (score > bestScore) {
+          bestScore = score;
+          schema = sc;
+        }
+      }
+      if (bestScore < 20) schema = null;
+    }
+
+    const lookup = buildCanonicalAliasLookup(schema);
+    const claimedCanonical = new Set<string>(colMeta ? Array.from(colMeta.keyToCol.keys()) : []);
+    const newlyMatched = new Map<number, string>();
+
+    const virtualHeaders = rawHeaders.map((h, c) => {
+      const tagged = colMeta?.colToKey.get(c);
+      if (tagged) return tagged;
+      const trimmed = String(h || '').trim();
+      const canonical = lookup.get(trimmed);
+      if (canonical && !claimedCanonical.has(canonical)) {
+        claimedCanonical.add(canonical);
+        newlyMatched.set(c, canonical);
+        return canonical;
+      }
+      return trimmed;
+    });
+
+    if (sheetMeta && newlyMatched.size > 0) {
+      await tagSheetColumnsMetadata(spreadsheetId, sheetMeta.sheetId, newlyMatched, accessToken);
+    }
+
+    return [virtualHeaders, ...rawRows.slice(1)];
+  } catch {
+    return rawRows;
+  }
 }
 
 async function writeSheetRange(
@@ -911,19 +1635,202 @@ async function writeSheetRange(
   }
 }
 
+function normalizeExtraRowKey(raw: unknown, primaryKey: string): string {
+  const s = String(raw ?? '').trim().replace(/^'+/, '');
+  if (!s) return '';
+  if (primaryKey === '会員番号') return formatMemberNo3Digit(s);
+  return s;
+}
+
+async function resolveColumnLayoutForWrite(
+  spreadsheetId: string,
+  sheetTitle: string,
+  canonicalHeaders: string[],
+  accessToken: string,
+) {
+  const [struct, existingRows] = await Promise.all([
+    getSpreadsheetStructure(spreadsheetId, accessToken).catch(
+      (): SpreadsheetStructure => ({sheets: [], colMetaBySheetId: new Map()}),
+    ),
+    readRawSheetRows(spreadsheetId, sheetTitle, accessToken),
+  ]);
+  const sheetMeta = struct.sheets.find((s) => s.title === sheetTitle);
+  const colMeta = sheetMeta ? struct.colMetaBySheetId.get(sheetMeta.sheetId) : undefined;
+  const role = inferRoleFromTitleOrHeaders(undefined, canonicalHeaders) || sheetMeta?.role || null;
+  const schema = role ? SHEET_SCHEMAS[role] : null;
+  const aliasMap = schema?.colAliases || {};
+
+  const existingHeaders = existingRows.length > 0 ? [...existingRows[0]] : [];
+  const outHeaders = [...existingHeaders];
+  const canonicalToPhys = new Map<string, number>();
+  const usedPhysCols = new Set<number>();
+  const colsToTag = new Map<number, string>();
+
+  // Pass 1: Honor immutable Column DeveloperMetadata (survives column rename & reorder)
+  for (const key of canonicalHeaders) {
+    let pCol = colMeta?.keyToCol.get(key);
+    let matchedViaAlias = false;
+    if (pCol === undefined && aliasMap[key]) {
+      for (const al of aliasMap[key]) {
+        const alCol = colMeta?.keyToCol.get(al);
+        if (alCol !== undefined && !usedPhysCols.has(alCol)) {
+          pCol = alCol;
+          matchedViaAlias = true;
+          break;
+        }
+      }
+    }
+    if (pCol !== undefined) {
+      canonicalToPhys.set(key, pCol);
+      usedPhysCols.add(pCol);
+      if (matchedViaAlias) {
+        colsToTag.set(pCol, key);
+      }
+      while (outHeaders.length <= pCol) outHeaders.push('');
+      if (!String(outHeaders[pCol] || '').trim()) {
+        outHeaders[pCol] = key;
+      }
+    }
+  }
+
+  // Pass 2: Match untagged columns by exact header or alias
+  for (const key of canonicalHeaders) {
+    if (canonicalToPhys.has(key)) continue;
+    const candidates = [key, ...(aliasMap[key] || [])];
+    let matchedCol = -1;
+    for (const cand of candidates) {
+      for (let c = 0; c < existingHeaders.length; c++) {
+        if (usedPhysCols.has(c)) continue;
+        if (String(existingHeaders[c] || '').trim() === cand) {
+          matchedCol = c;
+          break;
+        }
+      }
+      if (matchedCol >= 0) break;
+    }
+    if (matchedCol >= 0) {
+      canonicalToPhys.set(key, matchedCol);
+      usedPhysCols.add(matchedCol);
+      colsToTag.set(matchedCol, key);
+    }
+  }
+
+  // Pass 3: Append genuinely new canonical columns (e.g. newly added LINE表示名)
+  for (const key of canonicalHeaders) {
+    if (canonicalToPhys.has(key)) continue;
+    const newCol = outHeaders.length;
+    outHeaders.push(key);
+    canonicalToPhys.set(key, newCol);
+    usedPhysCols.add(newCol);
+    colsToTag.set(newCol, key);
+  }
+
+  const extraCols: number[] = [];
+  for (let c = 0; c < outHeaders.length; c++) {
+    if (!usedPhysCols.has(c)) extraCols.push(c);
+  }
+
+  return {
+    sheetMeta,
+    schema,
+    existingRows,
+    outHeaders,
+    canonicalToPhys,
+    colsToTag,
+    extraCols,
+  };
+}
+
 async function clearAndWriteSheet(
   spreadsheetId: string,
   sheetTitle: string,
   rows: (string | number | boolean)[][],
   accessToken: string,
 ): Promise<void> {
-  const clearRange = encodeURIComponent(`'${sheetTitle}'!A1:AZ1000`);
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${clearRange}:clear`,
+  if (rows.length === 0) {
+    const clearRange = encodeURIComponent(escapeSheetTitleForA1(sheetTitle));
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${clearRange}:clear`,
+      accessToken,
+      {method: 'POST'},
+    );
+    return;
+  }
+
+  const canonicalHeaders = (rows[0] || []).map((h) => String(h ?? '').trim());
+  const dataRows = rows.slice(1);
+  const layout = await resolveColumnLayoutForWrite(
+    spreadsheetId,
+    sheetTitle,
+    canonicalHeaders,
     accessToken,
-    {method: 'POST'},
   );
-  await writeSheetRange(spreadsheetId, `'${sheetTitle}'!A1`, rows, accessToken);
+  const totalCols = layout.outHeaders.length;
+
+  // Preserve cell values of user-added custom columns by matching primary key
+  const extraByKey = new Map<string, string[]>();
+  const primaryKey = layout.schema?.primaryKey || '';
+  const pkCanonicalIdx = primaryKey ? canonicalHeaders.indexOf(primaryKey) : -1;
+  const pkPhysIdx = primaryKey ? (layout.canonicalToPhys.get(primaryKey) ?? -1) : -1;
+  if (layout.extraCols.length > 0 && pkPhysIdx >= 0 && layout.existingRows.length > 1) {
+    for (let er = 1; er < layout.existingRows.length; er++) {
+      const kVal = normalizeExtraRowKey(layout.existingRows[er][pkPhysIdx], primaryKey);
+      if (kVal && !extraByKey.has(kVal)) {
+        extraByKey.set(kVal, layout.existingRows[er]);
+      }
+    }
+  }
+
+  const outRows: (string | number | boolean)[][] = [layout.outHeaders];
+  for (const srcRow of dataRows) {
+    const physRow: (string | number | boolean)[] = new Array(totalCols).fill('');
+    if (layout.extraCols.length > 0 && pkCanonicalIdx >= 0) {
+      const rowKey = normalizeExtraRowKey(srcRow[pkCanonicalIdx], primaryKey);
+      const prevRow = rowKey ? extraByKey.get(rowKey) : undefined;
+      if (prevRow) {
+        for (const ecIdx of layout.extraCols) {
+          if (prevRow[ecIdx] !== undefined) physRow[ecIdx] = prevRow[ecIdx];
+        }
+      }
+    }
+    for (let hi = 0; hi < canonicalHeaders.length; hi++) {
+      const pCol = layout.canonicalToPhys.get(canonicalHeaders[hi]);
+      if (pCol !== undefined) {
+        physRow[pCol] = srcRow[hi] !== undefined ? srcRow[hi] : '';
+      }
+    }
+    outRows.push(physRow);
+  }
+
+  await writeSheetRange(
+    spreadsheetId,
+    `${escapeSheetTitleForA1(sheetTitle)}!A1`,
+    outRows,
+    accessToken,
+  );
+
+  // Clear only trailing rows below outRows.length so formatting & developerMetadata stay intact
+  if (layout.existingRows.length > outRows.length) {
+    const prevMaxCols = layout.existingRows.reduce((m, r) => Math.max(m, r.length), totalCols);
+    const endColLetter = colIndexToLetter(Math.max(1, prevMaxCols));
+    const clearRange = encodeURIComponent(
+      `${escapeSheetTitleForA1(sheetTitle)}!A${outRows.length + 1}:${endColLetter}${layout.existingRows.length}`,
+    );
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${clearRange}:clear`,
+      accessToken,
+      {method: 'POST'},
+    );
+  }
+
+  if (layout.sheetMeta && layout.colsToTag.size > 0) {
+    await tagSheetColumnsMetadata(
+      spreadsheetId,
+      layout.sheetMeta.sheetId,
+      layout.colsToTag,
+      accessToken,
+    );
+  }
 }
 
 async function appendSheetRow(
@@ -931,15 +1838,69 @@ async function appendSheetRow(
   sheetTitle: string,
   row: (string | number | boolean)[],
   accessToken: string,
+  canonicalHeaders?: string[],
 ): Promise<void> {
-  const range = encodeURIComponent(`'${sheetTitle}'!A1`);
+  let rowToAppend = row;
+  try {
+    let resolvedHeaders = canonicalHeaders;
+    if (!resolvedHeaders) {
+      const struct = await getSpreadsheetStructure(spreadsheetId, accessToken);
+      const meta = struct.sheets.find((s) => s.title === sheetTitle);
+      if (meta?.role) {
+        resolvedHeaders = SHEET_SCHEMAS[meta.role].headers;
+      } else {
+        const inferred = inferRoleFromTitleOrHeaders(sheetTitle);
+        if (inferred) resolvedHeaders = SHEET_SCHEMAS[inferred].headers;
+      }
+    }
+    if (resolvedHeaders && resolvedHeaders.length > 0) {
+      const layout = await resolveColumnLayoutForWrite(
+        spreadsheetId,
+        sheetTitle,
+        resolvedHeaders,
+        accessToken,
+      );
+      const totalCols = layout.outHeaders.length;
+      const headersChanged =
+        layout.existingRows.length === 0 ||
+        layout.outHeaders.length > (layout.existingRows[0] || []).length;
+      if (headersChanged) {
+        await writeSheetRange(
+          spreadsheetId,
+          `${escapeSheetTitleForA1(sheetTitle)}!A1`,
+          [layout.outHeaders],
+          accessToken,
+        );
+      }
+      const physRow: (string | number | boolean)[] = new Array(totalCols).fill('');
+      for (let i = 0; i < resolvedHeaders.length; i++) {
+        const pCol = layout.canonicalToPhys.get(resolvedHeaders[i]);
+        if (pCol !== undefined) {
+          physRow[pCol] = row[i] !== undefined ? row[i] : '';
+        }
+      }
+      rowToAppend = physRow;
+      if (layout.sheetMeta && layout.colsToTag.size > 0) {
+        await tagSheetColumnsMetadata(
+          spreadsheetId,
+          layout.sheetMeta.sheetId,
+          layout.colsToTag,
+          accessToken,
+        );
+      }
+    }
+  } catch {
+    // Fallback to raw append if layout inspection fails
+  }
+
+  const range = encodeURIComponent(`${escapeSheetTitleForA1(sheetTitle)}!A1`);
   const res = await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     accessToken,
     {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({values: [row]}),
+      body: JSON.stringify({values: [rowToAppend]}),
     },
   );
   if (res.status === 401) throw Object.assign(new Error('GOOGLE_UNAUTHORIZED'), {status: 401});
@@ -955,13 +1916,20 @@ async function recordWorkspaceLog(
   try {
     const tab = await ensureSheetExists(
       SERVER_CONFIG.logSpreadsheetId,
-      '操作変更履歴',
+      LOG_SHEET_TITLE,
       LOG_HEADERS,
       accessToken,
       true,
+      LOG_SHEET_LEGACY_TITLES,
     );
     const ts = new Date().toLocaleString('ja-JP', {timeZone: 'Asia/Tokyo'});
-    await appendSheetRow(SERVER_CONFIG.logSpreadsheetId, tab, [ts, actor, category, action, detail], accessToken);
+    await appendSheetRow(
+      SERVER_CONFIG.logSpreadsheetId,
+      tab,
+      [ts, actor, category, action, detail],
+      accessToken,
+      LOG_HEADERS,
+    );
   } catch (err) {
     console.warn('Log append skipped:', err);
   }
@@ -1047,6 +2015,8 @@ function normalizeMemberObject(
     initialFeePaidDate: String(m.initialFeePaidDate ?? '').trim(),
     insuranceRegisteredDate: String(m.insuranceRegisteredDate ?? '').trim(),
     lineId: String(m.lineId ?? '').trim(),
+    lineDisplayName: String(m.lineDisplayName ?? '').trim(),
+    lineUserId: String(m.lineUserId ?? '').trim(),
     soloAttendance: Boolean(m.soloAttendance),
     insuranceNotes: String(m.insuranceNotes ?? '').trim(),
     staffMemo: String(m.staffMemo ?? '').trim(),
@@ -1133,6 +2103,8 @@ function rowToMember(
       initialFeePaidDate: getByHeader(['保険料／初回利用料払い込み'], 30),
       insuranceRegisteredDate: getByHeader(['保険登録'], 31),
       lineId: getByHeader(['LINE ID'], 32),
+      lineDisplayName: getByHeader(['LINE表示名', 'LINE名', 'LINEアカウント名'], -1),
+      lineUserId: getByHeader(['LINE_USER_ID', 'LINE User ID', 'LINEユーザーID', 'userId'], -1),
       soloAttendance: soloRaw.toLowerCase() === 'true' || soloRaw === 'はい' || soloRaw === '○',
       insuranceNotes: getByHeader(['保険備考'], 34),
       staffMemo: getByHeader(['メモ', '管理メモ'], 35),
@@ -1190,6 +2162,8 @@ function memberToRow(raw: MemberInternalRow): (string | number | boolean)[] {
     m.initialFeePaidDate,
     m.insuranceRegisteredDate,
     m.lineId,
+    m.lineDisplayName,
+    m.lineUserId,
     m.soloAttendance ? 'TRUE' : 'FALSE',
     m.insuranceNotes,
     m.staffMemo,
@@ -1344,6 +2318,153 @@ function schoolToRow(s: SchoolRecord): (string | number | boolean)[] {
     (s.municipality || '').trim(),
     s.deleted ? 'TRUE' : 'FALSE',
   ];
+}
+
+function parseLineFriendRows(rows: string[][]): LineFriendRecord[] {
+  if (rows.length <= 1) return [];
+  const hMap = buildHeaderIndexMap(rows[0] || LINE_FRIEND_HEADERS);
+  const pick = (r: string[], names: string[], fallbackIdx: number): string => {
+    for (const n of names) {
+      const idx = hMap.get(n);
+      if (idx !== undefined) return String(r[idx] ?? '').trim();
+    }
+    return fallbackIdx >= 0 ? String(r[fallbackIdx] ?? '').trim() : '';
+  };
+  return rows
+    .slice(1)
+    .filter((r) => r.some((c) => String(c || '').trim() !== ''))
+    .map((r) => ({
+      displayName: pick(r, ['表示名', 'LINE表示名', '名前', 'LINE名'], 0),
+      lineId: pick(r, ['LINE ID', 'LINEID'], 1),
+      lineUserId: pick(r, ['LINE_USER_ID', 'LINE User ID', 'LINEユーザーID', 'userId'], 2),
+    }))
+    .filter((f) => Boolean(f.lineUserId || f.displayName));
+}
+
+function lineFriendToRow(f: LineFriendRecord): string[] {
+  return [
+    String(f.displayName || '').trim(),
+    String(f.lineId || '').trim(),
+    String(f.lineUserId || '').trim(),
+  ];
+}
+
+function isValidLineUserId(userId: string): boolean {
+  return /^U[0-9a-fA-F]{10,64}$/.test(String(userId || '').trim());
+}
+
+function formatLineWebhookMessageContent(message?: {
+  type?: string;
+  text?: string;
+  fileName?: string;
+  title?: string;
+  address?: string;
+}): string {
+  if (!message) return '';
+  const t = String(message.type || '');
+  if (t === 'text') return String(message.text || '').trim();
+  if (t === 'image') return '[画像]';
+  if (t === 'video') return '[動画]';
+  if (t === 'audio') return '[音声]';
+  if (t === 'sticker') return '[スタンプ]';
+  if (t === 'file') {
+    const fn = String(message.fileName || '').trim();
+    return fn ? `[ファイル: ${fn}]` : '[ファイル]';
+  }
+  if (t === 'location') {
+    const loc = String(message.title || message.address || '').trim();
+    return loc ? `[位置情報: ${loc}]` : '[位置情報]';
+  }
+  return `[${t || 'メッセージ'}]`;
+}
+
+async function fetchLineUserProfile(
+  userId: string,
+  channelAccessToken: string,
+): Promise<{userId: string; displayName: string} | null> {
+  const cleanId = String(userId || '').trim();
+  if (!channelAccessToken || !isValidLineUserId(cleanId)) return null;
+  try {
+    const resp = await fetch(`https://api.line.me/v2/bot/profile/${encodeURIComponent(cleanId)}`, {
+      method: 'GET',
+      headers: {Authorization: `Bearer ${channelAccessToken}`},
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {displayName?: string};
+    return {
+      userId: cleanId,
+      displayName: String(data?.displayName || '').trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function pushLineMessage(
+  lineUserId: string,
+  text: string,
+): Promise<{ok: true} | {ok: false; status: number; error: string}> {
+  const token = String(process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      status: 400,
+      error: '環境変数に LINE_CHANNEL_ACCESS_TOKEN が未設定のためLINE送信できません',
+    };
+  }
+  const cleanUserId = String(lineUserId || '').trim();
+  if (!isValidLineUserId(cleanUserId)) {
+    return {
+      ok: false,
+      status: 400,
+      error: '送信先の LINE_USER_ID が不正です（Uから始まるIDを確認してください）',
+    };
+  }
+  const cleanText = String(text || '').trim().slice(0, 4000);
+  if (!cleanText) {
+    return {ok: false, status: 400, error: '送信するメッセージ本文を入力してください'};
+  }
+  try {
+    const resp = await fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        to: cleanUserId,
+        messages: [{type: 'text', text: cleanText}],
+      }),
+    });
+    if (resp.ok) {
+      return {ok: true};
+    }
+    if (resp.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'LINE公式アカウントの月間メッセージ送信上限に達したため送信できませんでした（HTTP 429）',
+      };
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        ok: false,
+        status: resp.status,
+        error: `LINEチャネルアクセストークンの認証に失敗しました（HTTP ${resp.status}）`,
+      };
+    }
+    return {
+      ok: false,
+      status: resp.status,
+      error: `LINEメッセージの送信に失敗しました（HTTP ${resp.status}）。友だち登録やLINE_USER_IDを確認してください。`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: `LINE送信中に通信エラーが発生しました: ${err instanceof Error ? err.message : 'unknown'}`,
+    };
+  }
 }
 
 function splitMulti(raw: string | undefined): string[] {
@@ -1521,9 +2642,84 @@ function attendanceToRow(a: AttendanceRecord): (string | number | boolean)[] {
   ];
 }
 
+function normalizeContactMethod(raw: unknown): ContactMethod {
+  const v = String(raw || '').trim();
+  if (CONTACT_METHOD_SET.has(v)) return v as ContactMethod;
+  const lower = v.toLowerCase();
+  if (lower === 'line' || v === 'ライン') return 'LINE';
+  if (lower === 'instagram' || lower === 'ig' || v === 'インスタ') return 'Instagram';
+  if (lower === 'mail' || lower === 'email' || v === 'eメール') return 'メール';
+  if (lower === 'tel' || lower === 'phone') return '電話';
+  if (lower === 'app' || v === 'アプリ') return 'アプリ';
+  return 'LINE';
+}
+
+function normalizeContactDirection(raw: unknown, fallbackSenderName?: string): ContactDirection {
+  const v = String(raw || '').trim();
+  if (CONTACT_DIRECTION_SET.has(v)) return v as ContactDirection;
+  const lower = v.toLowerCase();
+  if (v === '着信' || v === '受取' || v === '受け' || lower === 'in' || lower === 'incoming' || lower === 'receive') {
+    return '受信';
+  }
+  if (v === '送信' || v === '送り' || lower === 'out' || lower === 'outgoing' || lower === 'send') {
+    return '発信';
+  }
+  return String(fallbackSenderName || '').trim() ? '受信' : '発信';
+}
+
+function parseContactRows(rows: string[][]): ContactRecord[] {
+  if (rows.length <= 1) return [];
+  const hMap = buildHeaderIndexMap(rows[0]);
+  const hasDirectionCol = hMap.has('受発信') || hMap.has('送受信') || hMap.has('区分') || hMap.has('方向');
+  const dirOffset = hasDirectionCol ? 1 : 0;
+  const pick = (r: string[], names: string[], idxFallback: number) => {
+    for (const n of names) {
+      const idx = hMap.get(n);
+      if (idx !== undefined) return String(r[idx] ?? '').trim();
+    }
+    return idxFallback >= 0 ? String(r[idxFallback] ?? '').trim() : '';
+  };
+  return rows
+    .slice(1)
+    .filter((r) => r.some((c) => String(c || '').trim() !== ''))
+    .map((r, i) => {
+      const senderName = pick(r, ['会話の相手', '連絡してきた人物名前', '連絡者', '送信者', '相手'], 4 + dirOffset);
+      const rawDirection = pick(r, ['受発信', '送受信', '区分', '方向'], hasDirectionCol ? 4 : -1);
+      return {
+        contactId: pick(r, ['連絡ID', 'ID'], 0) || `CNT-${i + 1}`,
+        memberNo: formatMemberNo3Digit(pick(r, ['会員番号'], 1)),
+        contactDateTime: pick(r, ['連絡日時', '日時', '日付'], 2),
+        method: normalizeContactMethod(pick(r, ['連絡方法', '方法', '手段'], 3)),
+        direction: normalizeContactDirection(rawDirection, senderName),
+        senderName,
+        staffName: pick(r, ['対応スタッフ', 'スタッフ', '担当者'], 5 + dirOffset),
+        content: pick(r, ['内容', '本文', 'メッセージ'], 6 + dirOffset),
+        memo: pick(r, ['メモ'], 7 + dirOffset),
+        deleted: parseBoolFlag(pick(r, ['削除フラグ', '削除'], 8 + dirOffset)),
+      };
+    });
+}
+
+function contactToRow(c: ContactRecord): (string | number | boolean)[] {
+  return [
+    c.contactId,
+    toSheetMemberNoCell(c.memberNo),
+    c.contactDateTime || '',
+    normalizeContactMethod(c.method),
+    normalizeContactDirection(c.direction, c.senderName),
+    c.senderName || '',
+    c.staffName || '',
+    c.content || '',
+    c.memo || '',
+    c.deleted ? 'TRUE' : 'FALSE',
+  ];
+}
+
 function rowToSchedule(row: string[], index: number, headerRow?: string[]): ScheduleSession {
   const hMap = buildHeaderIndexMap(headerRow);
+  const hasMediaCol = hMap.has('メディア');
   const hasAnnouncementCol = hMap.has('告知文') || hMap.has('告知リンクURL');
+  const mediaOffset = hasMediaCol ? 1 : 0;
   const pick = (names: string[], idxFallback: number) => {
     for (const n of names) {
       const idx = hMap.get(n);
@@ -1540,13 +2736,14 @@ function rowToSchedule(row: string[], index: number, headerRow?: string[]): Sche
     participants: splitMulti(pick(['参加者氏名'], 5)),
     waitlist: splitMulti(pick(['待機者氏名'], 6)),
     staffNames: splitMulti(pick(['スタッフ氏名'], 7)),
-    mediaFileIds: splitMulti(pick(['メディア'], 8)),
-    announcementText: pick(['告知文'], hasAnnouncementCol ? 9 : -1),
-    announcementUrl: pick(['告知リンクURL', '告知URL'], hasAnnouncementCol ? 10 : -1),
-    memo: pick(['メモ'], hasAnnouncementCol ? 11 : 9),
-    calendarEventId: pick(['カレンダーID'], hasAnnouncementCol ? 12 : 10),
-    sortOrder: Number(pick(['表示順'], hasAnnouncementCol ? 13 : 11)) || index + 1,
-    deleted: parseBoolFlag(pick(['削除フラグ', '削除'], hasAnnouncementCol ? 14 : 12)),
+    announcementText: pick(['告知文'], hasAnnouncementCol ? 8 + mediaOffset : -1),
+    announcementUrl: pick(['告知リンクURL', '告知URL'], hasAnnouncementCol ? 9 + mediaOffset : -1),
+    memo: pick(['メモ'], (hasAnnouncementCol ? 10 : 8) + mediaOffset),
+    calendarEventId: pick(['カレンダーID'], (hasAnnouncementCol ? 11 : 9) + mediaOffset),
+    sortOrder: Number(pick(['表示順'], (hasAnnouncementCol ? 12 : 10) + mediaOffset)) || index + 1,
+    deleted: parseBoolFlag(
+      pick(['削除フラグ', '削除'], (hasAnnouncementCol ? 13 : 11) + mediaOffset),
+    ),
   };
 }
 
@@ -1560,7 +2757,6 @@ function scheduleToRow(s: ScheduleSession): (string | number | boolean)[] {
     s.participants.join(', '),
     s.waitlist.join(', '),
     s.staffNames.join(', '),
-    s.mediaFileIds.join(', '),
     s.announcementText || '',
     s.announcementUrl || '',
     s.memo,
@@ -1613,6 +2809,265 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(cookieParser());
+
+  // ---------- 0. LINE Messaging API Webhook (HMAC-SHA256 X-Line-Signature verified) ----------
+  const verifyLineSignature = (rawBody: Buffer, signatureHeader: string, channelSecret: string): boolean => {
+    if (!signatureHeader || !channelSecret) return false;
+    const expected = crypto.createHmac('sha256', channelSecret).update(rawBody).digest('base64');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const actualBuf = Buffer.from(signatureHeader.trim(), 'utf8');
+    if (expectedBuf.length !== actualBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, actualBuf);
+  };
+
+  const replyLineMessage = async (replyToken: string, text: string): Promise<void> => {
+    const token = String(process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+    const cleanReplyToken = String(replyToken || '').trim();
+    if (
+      !token ||
+      !cleanReplyToken ||
+      cleanReplyToken === '00000000000000000000000000000000' ||
+      cleanReplyToken === 'ffffffffffffffffffffffffffffffff'
+    ) {
+      return;
+    }
+    const resp = await fetch('https://api.line.me/v2/bot/message/reply', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        replyToken: cleanReplyToken,
+        messages: [{type: 'text', text}],
+      }),
+    });
+    if (!resp.ok) {
+      console.error('[LINE Webhook] Reply API failed with status:', resp.status);
+    }
+  };
+
+  app.post(
+    '/api/line/webhook',
+    express.raw({type: 'application/json', limit: '2mb'}),
+    async (req: Request, res: Response) => {
+      const channelSecret = String(process.env.LINE_CHANNEL_SECRET || '').trim();
+      if (!channelSecret) {
+        res.status(503).json({error: 'LINE_CHANNEL_SECRETが未設定です'});
+        return;
+      }
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const sigHeader = req.header('x-line-signature') || '';
+      if (!verifyLineSignature(rawBody, sigHeader, channelSecret)) {
+        res.status(401).json({error: 'Invalid LINE signature'});
+        return;
+      }
+
+      let payload: {
+        events?: Array<{
+          type?: string;
+          timestamp?: number;
+          replyToken?: string;
+          source?: {type?: string; userId?: string};
+          message?: {
+            id?: string;
+            type?: string;
+            text?: string;
+            fileName?: string;
+            title?: string;
+            address?: string;
+          };
+        }>;
+      };
+      try {
+        payload = JSON.parse(rawBody.toString('utf8') || '{}');
+      } catch {
+        res.status(400).json({error: 'Invalid JSON payload'});
+        return;
+      }
+
+      const LINE_EXACT_REPLIES = new Map<string, string>([['テスト発信', 'テスト受信']]);
+      const lineAccessToken = String(process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+      let serviceAccountToken: string | null = null;
+      if (parseServiceAccountConfig()) {
+        try {
+          serviceAccountToken = await getServiceAccountAccessToken();
+        } catch {
+          serviceAccountToken = null;
+        }
+      }
+
+      const events = Array.isArray(payload?.events) ? payload.events : [];
+      for (const ev of events) {
+        if (!ev) continue;
+        const userId = String(ev.source?.userId || '').trim();
+        let profileDisplayName = '';
+
+        // 友だち追加・メッセージ受信時にマスタ「LINE」シートへ自動記録（サービスアカウント有効時）
+        if ((ev.type === 'follow' || ev.type === 'message') && isValidLineUserId(userId)) {
+          if (lineAccessToken) {
+            const prof = await fetchLineUserProfile(userId, lineAccessToken);
+            profileDisplayName = prof?.displayName || '';
+          }
+          if (serviceAccountToken) {
+            try {
+              const lineTab = await ensureSheetExists(
+                SERVER_CONFIG.staffSpreadsheetId,
+                LINE_FRIEND_SHEET_TITLE,
+                LINE_FRIEND_HEADERS,
+                serviceAccountToken,
+                false,
+                LINE_FRIEND_SHEET_LEGACY_TITLES,
+              );
+              const existingFriends = parseLineFriendRows(
+                await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, lineTab, serviceAccountToken),
+              );
+              const idx = existingFriends.findIndex((f) => f.lineUserId === userId);
+              if (idx >= 0) {
+                const nextDisplay = profileDisplayName || existingFriends[idx].displayName;
+                if (nextDisplay !== existingFriends[idx].displayName) {
+                  existingFriends[idx] = {...existingFriends[idx], displayName: nextDisplay};
+                  await clearAndWriteSheet(
+                    SERVER_CONFIG.staffSpreadsheetId,
+                    lineTab,
+                    [LINE_FRIEND_HEADERS, ...existingFriends.map(lineFriendToRow)],
+                    serviceAccountToken,
+                  );
+                }
+              } else {
+                existingFriends.push({
+                  displayName: profileDisplayName,
+                  lineId: '',
+                  lineUserId: userId,
+                });
+                await clearAndWriteSheet(
+                  SERVER_CONFIG.staffSpreadsheetId,
+                  lineTab,
+                  [LINE_FRIEND_HEADERS, ...existingFriends.map(lineFriendToRow)],
+                  serviceAccountToken,
+                );
+              }
+            } catch (err) {
+              console.error('[LINE Webhook] Failed to upsert LINE friend:', err instanceof Error ? err.message : 'unknown');
+            }
+          }
+        }
+
+        if (ev.type !== 'message' || !ev.message) continue;
+
+        // 会員名簿の LINE_USER_ID と一致する会員から受信したら連絡一覧にも記録
+        if (serviceAccountToken && isValidLineUserId(userId)) {
+          try {
+            const content = formatLineWebhookMessageContent(ev.message);
+            if (content) {
+              const profileTab = await ensureSheetExists(
+                SERVER_CONFIG.memberSpreadsheetId,
+                MEMBER_SHEET_TITLE,
+                PROFILE_HEADERS,
+                serviceAccountToken,
+                true,
+                MEMBER_SHEET_LEGACY_TITLES,
+              );
+              const profileRows = await readSheetRows(
+                SERVER_CONFIG.memberSpreadsheetId,
+                profileTab,
+                serviceAccountToken,
+              );
+              const profileHeader = profileRows[0] || [];
+              const matchedMembers = profileRows
+                .slice(1)
+                .filter((r) => r.some((c) => String(c || '').trim() !== ''))
+                .map((r, i) => rowToMember(r, i, profileHeader))
+                .filter((m) => !m.deleted && m.lineUserId && m.lineUserId === userId);
+
+              if (matchedMembers.length > 0) {
+                const contactTab = await ensureSheetExists(
+                  SERVER_CONFIG.memberSpreadsheetId,
+                  CONTACT_SHEET_TITLE,
+                  CONTACT_HEADERS,
+                  serviceAccountToken,
+                  false,
+                  CONTACT_SHEET_LEGACY_TITLES,
+                );
+                const contacts = parseContactRows(
+                  await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, contactTab, serviceAccountToken),
+                );
+                const existingIds = new Set(contacts.map((c) => c.contactId));
+                const dt = Number(ev.timestamp || 0) > 0 ? new Date(Number(ev.timestamp)) : new Date();
+                const jstFormatter = new Intl.DateTimeFormat('sv-SE', {
+                  timeZone: 'Asia/Tokyo',
+                  year: 'numeric',
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                });
+                const contactDateTime = jstFormatter.format(dt).replace('T', ' ').slice(0, 16);
+                const msgId = String(ev.message.id || '').trim() || String(dt.getTime());
+
+                let added = 0;
+                for (const m of matchedMembers) {
+                  const contactId =
+                    matchedMembers.length === 1
+                      ? `LINE-${msgId}`
+                      : `LINE-${msgId}-${formatMemberNo3Digit(m.memberNo)}`;
+                  if (existingIds.has(contactId)) continue;
+                  const senderName =
+                    profileDisplayName ||
+                    m.lineDisplayName ||
+                    m.guardianName ||
+                    m.childName ||
+                    'LINEユーザー';
+                  contacts.push({
+                    contactId,
+                    memberNo: formatMemberNo3Digit(m.memberNo),
+                    contactDateTime,
+                    method: 'LINE',
+                    direction: '受信',
+                    senderName,
+                    staffName: '',
+                    content,
+                    memo: '',
+                    deleted: false,
+                  });
+                  existingIds.add(contactId);
+                  added += 1;
+                }
+                if (added > 0) {
+                  await clearAndWriteSheet(
+                    SERVER_CONFIG.memberSpreadsheetId,
+                    contactTab,
+                    [CONTACT_HEADERS, ...contacts.map(contactToRow)],
+                    serviceAccountToken,
+                  );
+                  invalidateWorkspaceCaches({snapshot: true});
+                }
+              }
+            }
+          } catch (err) {
+            console.error('[LINE Webhook] Failed to record contact:', err instanceof Error ? err.message : 'unknown');
+          }
+        }
+
+        // 指定テキストに完全一致した場合のみ自動返信
+        if (ev.message.type !== 'text') continue;
+        const text = String(ev.message.text || '').trim();
+        const replyToken = String(ev.replyToken || '').trim();
+        const replyText = LINE_EXACT_REPLIES.get(text);
+        if (replyText && replyToken) {
+          try {
+            await replyLineMessage(replyToken, replyText);
+          } catch (err) {
+            console.error('[LINE Webhook] Failed to send reply:', err instanceof Error ? err.message : 'unknown');
+          }
+        }
+      }
+
+      res.status(200).json({ok: true});
+    },
+  );
+
   app.use(express.json({limit: '25mb'}));
 
   // Apply CORS (for external static hosting such as Sakura Server) & CSRF header check on API calls
@@ -1637,9 +3092,11 @@ async function startServer() {
       payments: PaymentRecord[];
       tickets: TicketRecord[];
       attendances: AttendanceRecord[];
+      contacts: ContactRecord[];
       staff: StaffMember[];
       schools: SchoolRecord[];
       ticketMasters: TicketMasterRecord[];
+      lineFriends?: LineFriendRecord[];
       schedules: ScheduleSession[];
       sessionRecords: SessionRecord[];
       logs: ActivityLog[];
@@ -1652,9 +3109,11 @@ async function startServer() {
       payments: data.payments.filter((p) => !p.deleted),
       tickets: data.tickets.filter((t) => !t.deleted),
       attendances: data.attendances.filter((a) => !a.deleted),
+      contacts: data.contacts.filter((c) => !c.deleted),
       staff: data.staff.filter((st) => !st.deleted),
       schools: data.schools.filter((sc) => !sc.deleted),
       ticketMasters: data.ticketMasters.filter((tm) => !tm.deleted),
+      lineFriends: data.lineFriends || [],
       schedules: data.schedules.filter((s) => !s.deleted),
       sessionRecords: data.sessionRecords.filter((r) => !r.deleted),
     };
@@ -1666,9 +3125,11 @@ async function startServer() {
       payments: PaymentRecord[];
       tickets: TicketRecord[];
       attendances: AttendanceRecord[];
+      contacts: ContactRecord[];
       staff: StaffMember[];
       schools: SchoolRecord[];
       ticketMasters: TicketMasterRecord[];
+      lineFriends?: LineFriendRecord[];
       schedules: ScheduleSession[];
       sessionRecords: SessionRecord[];
       logs: ActivityLog[];
@@ -1695,22 +3156,22 @@ async function startServer() {
       payments: data.payments.filter((p) => !p.deleted && matchesFamilyNo(p.memberNo)),
       tickets: data.tickets.filter((t) => !t.deleted && matchesFamilyNo(t.memberNo)),
       attendances: data.attendances.filter((a) => !a.deleted && matchesFamilyNo(a.memberNo)),
+      contacts: data.contacts
+        .filter((c) => !c.deleted && matchesFamilyNo(c.memberNo))
+        .map((c) => ({...c, memo: ''})),
       staff: data.staff
         .filter((st) => !st.deleted)
         .map((st) => ({...st, hasPassword: false, memberNos: []})),
       schools: data.schools.filter((sc) => !sc.deleted),
       ticketMasters: data.ticketMasters.filter((tm) => !tm.deleted),
+      lineFriends: [] as LineFriendRecord[],
       schedules: data.schedules
         .filter((sc) => !sc.deleted)
-        .map((sc) => {
-          const familyJoined = sc.participants.some((p) => matchesFamilyName(p));
-          return {
-            ...sc,
-            participants: sc.participants.map((p) => (matchesFamilyName(p) ? p : '予約済')),
-            waitlist: sc.waitlist.map((w) => (matchesFamilyName(w) ? w : '待機中')),
-            mediaFileIds: familyJoined ? sc.mediaFileIds : [],
-          };
-        }),
+        .map((sc) => ({
+          ...sc,
+          participants: sc.participants.map((p) => (matchesFamilyName(p) ? p : '予約済')),
+          waitlist: sc.waitlist.map((w) => (matchesFamilyName(w) ? w : '待機中')),
+        })),
       sessionRecords: data.sessionRecords
         .filter((rec) => !rec.deleted && rec.participants.some((p) => matchesFamilyName(p)))
         .map((rec) => ({
@@ -1729,7 +3190,6 @@ async function startServer() {
   const DRIVE_FILE_TTL_MS = 20 * 60_000;
   const DRIVE_FILE_MAX_ENTRIES = 160;
   const DRIVE_FILE_MAX_BYTES = 60 * 1024 * 1024;
-  const MEDIA_TAG_HEADERS = ['ファイルID', 'タグ', '更新日時'];
 
   let snapshotCacheEntry: {data: Record<string, unknown>; expiresAt: number} | null = null;
   let snapshotInFlight: Promise<Record<string, unknown>> | null = null;
@@ -2053,17 +3513,15 @@ async function startServer() {
             .replace(/[！-～]/g, (s) => String.fromCharCode(s.charCodeAt(0) - 0xfee0))
             .replace(/[ー―‐−]/g, '-')
             .trim();
-          const [masterTitles, memberTitles] = await Promise.all([
-            getSheetTitles(SERVER_CONFIG.staffSpreadsheetId, accessToken).catch((): string[] => []),
-            getSheetTitles(SERVER_CONFIG.memberSpreadsheetId, accessToken).catch((): string[] => []),
+          const [staffTabResolved, profileTabResolved] = await Promise.all([
+            findSheetTitleByRole(SERVER_CONFIG.staffSpreadsheetId, 'staff', accessToken).catch(
+              () => null,
+            ),
+            findSheetTitleByRole(SERVER_CONFIG.memberSpreadsheetId, 'profile', accessToken).catch(
+              () => null,
+            ),
           ]);
-          const staffTab = masterTitles.includes('スタッフ')
-            ? 'スタッフ'
-            : masterTitles.includes('スタッフマスタ')
-              ? 'スタッフマスタ'
-              : masterTitles.includes('スタッフ一覧')
-                ? 'スタッフ一覧'
-                : masterTitles.find((t) => t !== '学校') || null;
+          const staffTab = staffTabResolved;
           if (staffTab) {
             const staffRows = await readSheetRows(
               SERVER_CONFIG.staffSpreadsheetId,
@@ -2098,11 +3556,7 @@ async function startServer() {
             }
           }
 
-          const profileTab = findSheetTitleByAliases(
-            memberTitles,
-            MEMBER_SHEET_TITLE,
-            MEMBER_SHEET_LEGACY_TITLES,
-          );
+          const profileTab = profileTabResolved;
           if (profileTab) {
             const profileRows = await readSheetRows(
               SERVER_CONFIG.memberSpreadsheetId,
@@ -2364,6 +3818,19 @@ async function startServer() {
             memberNo: formatMemberNo3Digit(a.memberNo),
             deleted: parseBoolFlag(a.deleted),
           })),
+          contacts: ((snap.contacts as ContactRecord[]) || []).map((c) => ({
+            ...c,
+            contactId: String(c.contactId || ''),
+            memberNo: formatMemberNo3Digit(c.memberNo),
+            contactDateTime: String(c.contactDateTime || ''),
+            method: normalizeContactMethod(c.method),
+            direction: normalizeContactDirection(c.direction, c.senderName),
+            senderName: String(c.senderName || ''),
+            staffName: String(c.staffName || ''),
+            content: String(c.content || ''),
+            memo: String(c.memo || ''),
+            deleted: parseBoolFlag(c.deleted),
+          })),
           staff: ((snap.staff as StaffMember[]) || []).map((st) => ({
             ...st,
             memberNos: parseStringList(st.memberNos).map((no) => formatMemberNo3Digit(no) || no),
@@ -2371,6 +3838,11 @@ async function startServer() {
           })),
           schools: rawSchools,
           ticketMasters: rawTicketMasters,
+          lineFriends: ((snap.lineFriends as LineFriendRecord[]) || []).map((lf) => ({
+            displayName: String(lf.displayName || '').trim(),
+            lineId: String(lf.lineId || '').trim(),
+            lineUserId: String(lf.lineUserId || '').trim(),
+          })),
           schedules: ((snap.schedules as ScheduleSession[]) || []).map((sc) => ({
             ...sc,
             announcementText: String(sc.announcementText || ''),
@@ -2484,121 +3956,106 @@ async function startServer() {
 
       const [memberTitles, masterTitles, bookingTitles, logTitles] = titlesList;
 
-      let profileTab = findSheetTitleByAliases(
-        memberTitles,
-        MEMBER_SHEET_TITLE,
-        MEMBER_SHEET_LEGACY_TITLES,
-      );
-      if (memberTitles.length > 0 && !memberTitles.includes(MEMBER_SHEET_TITLE)) {
-        try {
-          profileTab = await ensureSheetExists(
-            SERVER_CONFIG.memberSpreadsheetId,
-            MEMBER_SHEET_TITLE,
-            PROFILE_HEADERS,
-            accessToken,
-            true,
-            MEMBER_SHEET_LEGACY_TITLES,
-          );
-        } catch {
-          // Keep resolved tab on read-only fallback
-        }
-      }
-      let paymentTab = findOptionalSheetTitleByAliases(
-        memberTitles,
-        PAYMENT_SHEET_TITLE,
-        PAYMENT_SHEET_LEGACY_TITLES,
-      );
-      if (paymentTab && paymentTab !== PAYMENT_SHEET_TITLE) {
-        try {
-          paymentTab = await ensureSheetExists(
-            SERVER_CONFIG.memberSpreadsheetId,
-            PAYMENT_SHEET_TITLE,
-            PAYMENT_HEADERS,
-            accessToken,
-            false,
-            PAYMENT_SHEET_LEGACY_TITLES,
-          );
-        } catch {
-          // Keep resolved tab on read-only fallback
-        }
-      }
-      let ticketTab = findOptionalSheetTitleByAliases(
-        memberTitles,
-        TICKET_SHEET_TITLE,
-        TICKET_SHEET_LEGACY_TITLES,
-      );
-      if (ticketTab && ticketTab !== TICKET_SHEET_TITLE) {
-        try {
-          ticketTab = await ensureSheetExists(
-            SERVER_CONFIG.memberSpreadsheetId,
-            TICKET_SHEET_TITLE,
-            TICKET_HEADERS,
-            accessToken,
-            false,
-            TICKET_SHEET_LEGACY_TITLES,
-          );
-        } catch {
-          // Keep resolved tab on read-only fallback
-        }
-      }
-      const attendanceTab = memberTitles.includes('参加履歴') ? '参加履歴' : null;
-      const staffTab = masterTitles.includes('スタッフ')
-        ? 'スタッフ'
-        : masterTitles.includes('スタッフマスタ')
-          ? 'スタッフマスタ'
-          : masterTitles.includes('スタッフ一覧')
-            ? 'スタッフ一覧'
-            : null;
-      const schoolTab = masterTitles.includes('学校') ? '学校' : null;
-      const ticketMasterTab = masterTitles.includes('チケット') ? 'チケット' : null;
-      let scheduleTab = findSheetTitleByAliases(
-        bookingTitles,
-        BOOKING_SHEET_TITLE,
-        BOOKING_SHEET_LEGACY_TITLES,
-      );
-      if (bookingTitles.length > 0 && !bookingTitles.includes(BOOKING_SHEET_TITLE)) {
-        try {
-          scheduleTab = await ensureSheetExists(
-            SERVER_CONFIG.bookingSpreadsheetId,
-            BOOKING_SHEET_TITLE,
-            SCHEDULE_HEADERS,
-            accessToken,
-            true,
-            BOOKING_SHEET_LEGACY_TITLES,
-          );
-        } catch {
-          // Keep resolved tab on read-only fallback
-        }
-      }
-      let sessionRecordTab = findOptionalSheetTitleByAliases(
-        bookingTitles,
-        SESSION_RECORD_SHEET_TITLE,
-        SESSION_RECORD_SHEET_LEGACY_TITLES,
-      );
-      if (sessionRecordTab && sessionRecordTab !== SESSION_RECORD_SHEET_TITLE) {
-        try {
-          sessionRecordTab = await ensureSheetExists(
-            SERVER_CONFIG.bookingSpreadsheetId,
-            SESSION_RECORD_SHEET_TITLE,
-            SESSION_RECORD_HEADERS,
-            accessToken,
-            false,
-            SESSION_RECORD_SHEET_LEGACY_TITLES,
-          );
-        } catch {
-          // Keep resolved tab on read-only fallback
-        }
-      }
-      const logTab = logTitles.includes('操作変更履歴') ? '操作変更履歴' : logTitles[0];
+      const [
+        profileTabFound,
+        paymentTab,
+        ticketTab,
+        attendanceTab,
+        contactTab,
+        staffTab,
+        schoolTab,
+        ticketMasterTab,
+        lineFriendTab,
+        scheduleTabFound,
+        sessionRecordTab,
+        logTabFound,
+      ] = await Promise.all([
+        memberTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.memberSpreadsheetId, 'profile', accessToken).catch(
+              () => null,
+            )
+          : null,
+        memberTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.memberSpreadsheetId, 'payment', accessToken).catch(
+              () => null,
+            )
+          : null,
+        memberTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.memberSpreadsheetId, 'ticket', accessToken).catch(
+              () => null,
+            )
+          : null,
+        memberTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.memberSpreadsheetId, 'attendance', accessToken).catch(
+              () => null,
+            )
+          : null,
+        memberTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.memberSpreadsheetId, 'contact', accessToken).catch(
+              () => null,
+            )
+          : null,
+        masterTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.staffSpreadsheetId, 'staff', accessToken).catch(
+              () => null,
+            )
+          : null,
+        masterTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.staffSpreadsheetId, 'school', accessToken).catch(
+              () => null,
+            )
+          : null,
+        masterTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.staffSpreadsheetId, 'ticketMaster', accessToken).catch(
+              () => null,
+            )
+          : null,
+        masterTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.staffSpreadsheetId, 'lineFriend', accessToken).catch(
+              () => null,
+            )
+          : null,
+        bookingTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.bookingSpreadsheetId, 'schedule', accessToken).catch(
+              () => null,
+            )
+          : null,
+        bookingTitles.length > 0
+          ? findSheetTitleByRole(
+              SERVER_CONFIG.bookingSpreadsheetId,
+              'sessionRecord',
+              accessToken,
+            ).catch(() => null)
+          : null,
+        logTitles.length > 0
+          ? findSheetTitleByRole(SERVER_CONFIG.logSpreadsheetId, 'log', accessToken).catch(
+              () => null,
+            )
+          : null,
+      ]);
+
+      const profileTab =
+        profileTabFound ||
+        (memberTitles.length > 0
+          ? findSheetTitleByAliases(memberTitles, MEMBER_SHEET_TITLE, MEMBER_SHEET_LEGACY_TITLES)
+          : null);
+      const scheduleTab =
+        scheduleTabFound ||
+        (bookingTitles.length > 0
+          ? findSheetTitleByAliases(bookingTitles, BOOKING_SHEET_TITLE, BOOKING_SHEET_LEGACY_TITLES)
+          : null);
+      const logTab = logTabFound || logTitles[0] || null;
 
       const [
         profileRows,
         paymentRows,
         ticketRows,
         attendanceRows,
+        contactRows,
         staffRows,
         schoolRowsRaw,
         ticketMasterRowsRaw,
+        lineFriendRowsRaw,
         scheduleRows,
         sessionRecordRows,
         logRows,
@@ -2607,10 +4064,14 @@ async function startServer() {
         paymentTab ? readSheetRows(SERVER_CONFIG.memberSpreadsheetId, paymentTab, accessToken) : [],
         ticketTab ? readSheetRows(SERVER_CONFIG.memberSpreadsheetId, ticketTab, accessToken) : [],
         attendanceTab ? readSheetRows(SERVER_CONFIG.memberSpreadsheetId, attendanceTab, accessToken) : [],
+        contactTab ? readSheetRows(SERVER_CONFIG.memberSpreadsheetId, contactTab, accessToken) : [],
         staffTab ? readSheetRows(SERVER_CONFIG.staffSpreadsheetId, staffTab, accessToken) : [],
         schoolTab ? readSheetRows(SERVER_CONFIG.staffSpreadsheetId, schoolTab, accessToken) : [],
         ticketMasterTab
           ? readSheetRows(SERVER_CONFIG.staffSpreadsheetId, ticketMasterTab, accessToken)
+          : [],
+        lineFriendTab
+          ? readSheetRows(SERVER_CONFIG.staffSpreadsheetId, lineFriendTab, accessToken)
           : [],
         scheduleTab ? readSheetRows(SERVER_CONFIG.bookingSpreadsheetId, scheduleTab, accessToken) : [],
         sessionRecordTab
@@ -2620,6 +4081,7 @@ async function startServer() {
       ]);
 
       const schools: SchoolRecord[] = parseSchoolRows(schoolRowsRaw);
+      const lineFriends: LineFriendRecord[] = parseLineFriendRows(lineFriendRowsRaw);
       let ticketMasters: TicketMasterRecord[] = parseTicketMasterRows(ticketMasterRowsRaw);
       if (ticketMasters.length === 0 || isLegacyDefaultTicketMasterSet(ticketMasters)) {
         ticketMasters = DEFAULT_TICKET_MASTERS.map((tm) => ({...tm}));
@@ -2655,6 +4117,17 @@ async function startServer() {
       const payments: PaymentRecord[] = parsePaymentRows(paymentRows);
       const tickets: TicketRecord[] = parseTicketRows(ticketRows);
       const attendances: AttendanceRecord[] = parseAttendanceRows(attendanceRows);
+      const contacts: ContactRecord[] = parseContactRows(contactRows);
+      if (!contactTab && memberTitles.length > 0 && session?.accountType === 'staff') {
+        await ensureSheetExists(
+          SERVER_CONFIG.memberSpreadsheetId,
+          CONTACT_SHEET_TITLE,
+          CONTACT_HEADERS,
+          accessToken,
+          false,
+          CONTACT_SHEET_LEGACY_TITLES,
+        ).catch(() => undefined);
+      }
       const staffInternal = parseStaffRowsInternal(staffRows);
 
       // Auto-save split names, Master-matched schools, password column, and 3-digit memberNo format across linked sheets
@@ -2673,13 +4146,11 @@ async function startServer() {
           rawKanaLastCol >= 0 &&
           rawKanaFirstCol >= 0;
         const hasPasswordCol = colIdx('パスワード') >= 0;
-        const hasDeprecatedCols =
-          colIdx('お子さまの名前') >= 0 ||
-          colIdx('ふりがな') >= 0 ||
-          colIdx('ふりがな（せい）') >= 0 ||
-          colIdx('ふりがな（めい）') >= 0;
+        const hasLineDisplayNameCol = colIdx('LINE表示名') >= 0;
+        const hasLineUserIdCol = colIdx('LINE_USER_ID') >= 0;
 
-        let needsMigrationSave = !hasSplitSchema || !hasPasswordCol || hasDeprecatedCols;
+        let needsMigrationSave =
+          !hasSplitSchema || !hasPasswordCol || !hasLineDisplayNameCol || !hasLineUserIdCol;
         let needsMemberNoCascade = false;
 
         // Detect legacy non-3-digit member numbers (e.g. AT-0001 or bare "1")
@@ -2708,12 +4179,15 @@ async function startServer() {
           }
         }
 
-        // Also check linked sheets for legacy memberNo format
-        const hasLegacyNoInRows = (rowsArr: string[][], col = 1) =>
-          rowsArr.slice(1).some((r) => {
+        // Also check linked sheets for legacy memberNo format (resolved by canonical header)
+        const hasLegacyNoInRows = (rowsArr: string[][], fallbackCol = 1) => {
+          const hMap = buildHeaderIndexMap(rowsArr[0] || []);
+          const col = hMap.get('会員番号') ?? fallbackCol;
+          return rowsArr.slice(1).some((r) => {
             const v = String(r[col] || '').trim();
             return Boolean(v && formatMemberNo3Digit(v) !== v);
           });
+        };
         const payHeaderSet = new Set((paymentRows[0] || []).map((h) => String(h || '').trim()));
         const payHeaderLegacy =
           Boolean(paymentTab && paymentRows.length > 0) &&
@@ -2825,15 +4299,23 @@ async function startServer() {
         ).catch(() => undefined);
       }
 
+      const logHMap = buildHeaderIndexMap(logRows[0] || LOG_HEADERS);
+      const logPick = (r: string[], names: string[], fallbackIdx: number): string => {
+        for (const n of names) {
+          const idx = logHMap.get(n);
+          if (idx !== undefined) return String(r[idx] || '');
+        }
+        return String(r[fallbackIdx] || '');
+      };
       const logs: ActivityLog[] = logRows
         .slice(1)
         .filter((r) => r.some(Boolean))
         .map((r) => ({
-          timestamp: String(r[0] || ''),
-          actor: String(r[1] || ''),
-          category: String(r[2] || ''),
-          action: String(r[3] || ''),
-          detail: String(r[4] || ''),
+          timestamp: logPick(r, ['日時', 'タイムスタンプ'], 0),
+          actor: logPick(r, ['操作者'], 1),
+          category: logPick(r, ['カテゴリ'], 2),
+          action: logPick(r, ['操作'], 3),
+          detail: logPick(r, ['詳細'], 4),
         }))
         .reverse()
         .slice(0, 200);
@@ -2849,9 +4331,11 @@ async function startServer() {
         payments,
         tickets,
         attendances,
+        contacts,
         staff,
         schools,
         ticketMasters,
+        lineFriends,
         schedules,
         sessionRecords,
         logs,
@@ -2955,6 +4439,8 @@ async function startServer() {
           initialFeePaidDate: targetExisting.initialFeePaidDate,
           insuranceRegisteredDate: targetExisting.insuranceRegisteredDate,
           lineId: targetExisting.lineId,
+          lineDisplayName: targetExisting.lineDisplayName,
+          lineUserId: targetExisting.lineUserId,
           soloAttendance: targetExisting.soloAttendance,
           insuranceNotes: targetExisting.insuranceNotes,
           staffMemo: targetExisting.staffMemo,
@@ -3023,8 +4509,15 @@ async function startServer() {
     try {
       let existingSchools: SchoolRecord[] = [];
       try {
-        const sRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, '学校', accessToken);
-        existingSchools = parseSchoolRows(sRows);
+        const schoolTab = await findSheetTitleByRole(
+          SERVER_CONFIG.staffSpreadsheetId,
+          'school',
+          accessToken,
+        );
+        if (schoolTab) {
+          const sRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, schoolTab, accessToken);
+          existingSchools = parseSchoolRows(sRows);
+        }
       } catch {
         // Ignore if school tab not accessible
       }
@@ -3138,14 +4631,28 @@ async function startServer() {
           payments: 0,
           tickets: 0,
           attendances: 0,
+          contacts: 0,
           staff: 0,
           otherSheets: 0,
         };
         try {
-          const memberTitles = await getSheetTitles(SERVER_CONFIG.memberSpreadsheetId, accessToken);
+          const memberMetas = await getSheetsMetadata(SERVER_CONFIG.memberSpreadsheetId, accessToken);
+          const memberTitles = memberMetas.map((s) => s.title);
           const processedMemberTabs = new Set<string>([tab]);
 
-          for (const payCandidate of [PAYMENT_SHEET_TITLE, ...PAYMENT_SHEET_LEGACY_TITLES]) {
+          const payTabByRole = await findSheetTitleByRole(
+            SERVER_CONFIG.memberSpreadsheetId,
+            'payment',
+            accessToken,
+          );
+          const payCandidates = Array.from(
+            new Set([
+              ...(payTabByRole ? [payTabByRole] : []),
+              PAYMENT_SHEET_TITLE,
+              ...PAYMENT_SHEET_LEGACY_TITLES,
+            ]),
+          );
+          for (const payCandidate of payCandidates) {
             if (processedMemberTabs.has(payCandidate) || !memberTitles.includes(payCandidate)) continue;
             processedMemberTabs.add(payCandidate);
             const pRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, payCandidate, accessToken);
@@ -3169,7 +4676,19 @@ async function startServer() {
             }
           }
 
-          for (const tktCandidate of [TICKET_SHEET_TITLE, ...TICKET_SHEET_LEGACY_TITLES]) {
+          const tktTabByRole = await findSheetTitleByRole(
+            SERVER_CONFIG.memberSpreadsheetId,
+            'ticket',
+            accessToken,
+          );
+          const tktCandidates = Array.from(
+            new Set([
+              ...(tktTabByRole ? [tktTabByRole] : []),
+              TICKET_SHEET_TITLE,
+              ...TICKET_SHEET_LEGACY_TITLES,
+            ]),
+          );
+          for (const tktCandidate of tktCandidates) {
             if (processedMemberTabs.has(tktCandidate) || !memberTitles.includes(tktCandidate)) continue;
             processedMemberTabs.add(tktCandidate);
             const tRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, tktCandidate, accessToken);
@@ -3193,7 +4712,15 @@ async function startServer() {
             }
           }
 
-          for (const attCandidate of ['参加履歴', '出席履歴']) {
+          const attTabByRole = await findSheetTitleByRole(
+            SERVER_CONFIG.memberSpreadsheetId,
+            'attendance',
+            accessToken,
+          );
+          const attCandidates = Array.from(
+            new Set([...(attTabByRole ? [attTabByRole] : []), '参加履歴', '出席履歴']),
+          );
+          for (const attCandidate of attCandidates) {
             if (processedMemberTabs.has(attCandidate) || !memberTitles.includes(attCandidate)) continue;
             processedMemberTabs.add(attCandidate);
             const aRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, attCandidate, accessToken);
@@ -3217,7 +4744,43 @@ async function startServer() {
             }
           }
 
-          // Safety net: cascade any additional tab in the member spreadsheet with a 「会員番号」 column
+          const contactTabByRole = await findSheetTitleByRole(
+            SERVER_CONFIG.memberSpreadsheetId,
+            'contact',
+            accessToken,
+          );
+          const contactCandidates = Array.from(
+            new Set([
+              ...(contactTabByRole ? [contactTabByRole] : []),
+              CONTACT_SHEET_TITLE,
+              ...CONTACT_SHEET_LEGACY_TITLES,
+            ]),
+          );
+          for (const contactCandidate of contactCandidates) {
+            if (processedMemberTabs.has(contactCandidate) || !memberTitles.includes(contactCandidate)) continue;
+            processedMemberTabs.add(contactCandidate);
+            const cRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, contactCandidate, accessToken);
+            const contactList = parseContactRows(cRows);
+            let changed = false;
+            const nextContacts = contactList.map((c) => {
+              if (normalizeMemberIdMatch(c.memberNo, previousNo)) {
+                changed = true;
+                cascadeSummary!.contacts = (cascadeSummary!.contacts || 0) + 1;
+                return {...c, memberNo: assignedNo};
+              }
+              return c;
+            });
+            if (changed) {
+              await clearAndWriteSheet(
+                SERVER_CONFIG.memberSpreadsheetId,
+                contactCandidate,
+                [CONTACT_HEADERS, ...nextContacts.map(contactToRow)],
+                accessToken,
+              );
+            }
+          }
+
+          // Safety net: cascade any additional tab in the member spreadsheet with a 「会員番号」 column (by metadata or header)
           for (const otherTab of memberTitles) {
             if (processedMemberTabs.has(otherTab)) continue;
             const otherRows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, otherTab, accessToken);
@@ -3225,8 +4788,13 @@ async function startServer() {
             const hMap = buildHeaderIndexMap(otherRows[0]);
             const colIdx = hMap.get('会員番号');
             if (colIdx === undefined) continue;
+            const rawOtherRows = await readRawSheetRows(
+              SERVER_CONFIG.memberSpreadsheetId,
+              otherTab,
+              accessToken,
+            );
             let changed = false;
-            const nextRows = otherRows.map((r, rIdx) => {
+            const nextRows = rawOtherRows.map((r, rIdx) => {
               if (rIdx === 0) return r;
               if (normalizeMemberIdMatch(String(r[colIdx] ?? ''), previousNo)) {
                 changed = true;
@@ -3238,23 +4806,20 @@ async function startServer() {
               return r;
             });
             if (changed) {
-              await clearAndWriteSheet(
+              await writeSheetRange(
                 SERVER_CONFIG.memberSpreadsheetId,
-                otherTab,
+                `${escapeSheetTitleForA1(otherTab)}!A1`,
                 nextRows,
                 accessToken,
               );
             }
           }
 
-          const masterTitles = await getSheetTitles(SERVER_CONFIG.staffSpreadsheetId, accessToken);
-          const stTab = masterTitles.includes('スタッフ')
-            ? 'スタッフ'
-            : masterTitles.includes('スタッフマスタ')
-              ? 'スタッフマスタ'
-              : masterTitles.includes('スタッフ一覧')
-                ? 'スタッフ一覧'
-                : masterTitles.find((t) => t !== '学校' && t !== 'チケット' && t !== 'チケットマスタ') || null;
+          const stTab = await findSheetTitleByRole(
+            SERVER_CONFIG.staffSpreadsheetId,
+            'staff',
+            accessToken,
+          );
           if (stTab) {
             const stRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, stTab, accessToken);
             const stList = parseStaffRowsInternal(stRows);
@@ -3337,6 +4902,7 @@ async function startServer() {
                 deleted: false,
               }),
               accessToken,
+              SCHOOL_HEADERS,
             );
           }
         } catch (schErr) {
@@ -3859,6 +5425,311 @@ async function startServer() {
   app.post('/api/workspace/attendance/add', requireDeviceAuth, requireStaffRole, handleSaveAttendance);
   app.post('/api/workspace/attendance/save', requireDeviceAuth, requireStaffRole, handleSaveAttendance);
 
+  // ---------- 6a-2. Contact Log (連絡一覧) Create / Edit ----------
+  const handleSaveContact = async (req: Request, res: Response) => {
+    const auth = await resolveWorkspaceAuth(req, res);
+    if (!auth) return;
+    const {
+      contactId,
+      memberNo,
+      contactDateTime,
+      method,
+      direction,
+      senderName,
+      staffName,
+      content,
+      memo,
+      actor,
+      sendToLine,
+    } = req.body || {};
+    const cleanMemberNo = formatMemberNo3Digit(String(memberNo || '').trim());
+    const cleanContent = String(content || '').trim().slice(0, 4000);
+    if (!cleanMemberNo || !cleanContent) {
+      res.status(400).json({error: '会員番号と内容は必須です'});
+      return;
+    }
+    const cleanMethod = normalizeContactMethod(method);
+    const cleanDateTime = String(contactDateTime || '').trim() || formatDateTimeJst(new Date()).slice(0, 16);
+    const cleanSenderName = String(senderName || '').trim().slice(0, 120);
+    const cleanDirection = normalizeContactDirection(direction, cleanSenderName);
+    const cleanStaffName = String(staffName || '').trim().slice(0, 120);
+    const cleanMemo = String(memo || '').trim().slice(0, 2000);
+    const cleanActor = String(actor || 'スタッフ').trim();
+    const cleanContactId = String(contactId || '').trim();
+    const shouldSendToLine =
+      Boolean(sendToLine) && !cleanContactId && cleanMethod === 'LINE' && cleanDirection === '発信';
+
+    if (auth.mode === 'gas') {
+      try {
+        const r = await callGasBackend<{
+          contactId: string;
+          contact?: ContactRecord;
+          lineSent?: boolean;
+        }>(auth.gasUrl, 'saveContact', {
+          contactId: cleanContactId,
+          memberNo: cleanMemberNo,
+          contactDateTime: cleanDateTime,
+          method: cleanMethod,
+          direction: cleanDirection,
+          senderName: cleanSenderName,
+          staffName: cleanStaffName,
+          content: cleanContent,
+          memo: cleanMemo,
+          actor: cleanActor,
+          sendToLine: shouldSendToLine,
+        });
+        invalidateWorkspaceCaches({snapshot: true});
+        res.json({
+          ok: true,
+          contactId: r.contactId,
+          contact: r.contact,
+          lineSent: Boolean(r.lineSent),
+          needsGasUpdate: Boolean(shouldSendToLine && !r.lineSent),
+        });
+      } catch (err) {
+        const e = err as GasSyncError;
+        res.status(e.status || 502).json({
+          error: e.message || '連絡の保存に失敗しました',
+          needsGasUpdate: Boolean(e.needsGasUpdate),
+        });
+      }
+      return;
+    }
+
+    const accessToken = auth.accessToken;
+    try {
+      const tab = await ensureSheetExists(
+        SERVER_CONFIG.memberSpreadsheetId,
+        CONTACT_SHEET_TITLE,
+        CONTACT_HEADERS,
+        accessToken,
+        false,
+        CONTACT_SHEET_LEGACY_TITLES,
+      );
+      const rows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, tab, accessToken);
+      const list = parseContactRows(rows);
+      const existingIdx = cleanContactId ? list.findIndex((c) => c.contactId === cleanContactId) : -1;
+
+      let lineSent = false;
+      if (shouldSendToLine && existingIdx < 0) {
+        const profileTab = await ensureSheetExists(
+          SERVER_CONFIG.memberSpreadsheetId,
+          MEMBER_SHEET_TITLE,
+          PROFILE_HEADERS,
+          accessToken,
+          true,
+          MEMBER_SHEET_LEGACY_TITLES,
+        );
+        const profileRows = await readSheetRows(
+          SERVER_CONFIG.memberSpreadsheetId,
+          profileTab,
+          accessToken,
+        );
+        const profileHeader = profileRows[0] || [];
+        const matchedMember = profileRows
+          .slice(1)
+          .filter((r) => r.some((c) => String(c || '').trim() !== ''))
+          .map((r, i) => rowToMember(r, i, profileHeader))
+          .find((m) => !m.deleted && normalizeMemberIdMatch(m.memberNo, cleanMemberNo));
+
+        const targetLineUserId = String(matchedMember?.lineUserId || '').trim();
+        if (!isValidLineUserId(targetLineUserId)) {
+          res.status(400).json({
+            error:
+              'この会員には有効な LINE_USER_ID が登録されていません。会員一覧で LINE_USER_ID を設定してから送信してください。',
+          });
+          return;
+        }
+        const pushRes = await pushLineMessage(targetLineUserId, cleanContent);
+        if (!pushRes.ok) {
+          res.status(pushRes.status).json({error: pushRes.error});
+          return;
+        }
+        lineSent = true;
+      }
+
+      const assignedId =
+        existingIdx >= 0 ? list[existingIdx].contactId : cleanContactId || `CNT-${Date.now()}`;
+      const record: ContactRecord = {
+        contactId: assignedId,
+        memberNo: cleanMemberNo,
+        contactDateTime: cleanDateTime,
+        method: cleanMethod,
+        direction: cleanDirection,
+        senderName: cleanSenderName,
+        staffName: cleanStaffName,
+        content: cleanContent,
+        memo: cleanMemo,
+        deleted: existingIdx >= 0 ? Boolean(list[existingIdx].deleted) : false,
+      };
+      if (existingIdx >= 0) {
+        list[existingIdx] = record;
+      } else {
+        list.push(record);
+      }
+      await clearAndWriteSheet(
+        SERVER_CONFIG.memberSpreadsheetId,
+        tab,
+        [CONTACT_HEADERS, ...list.map(contactToRow)],
+        accessToken,
+      );
+      await recordWorkspaceLog(
+        accessToken,
+        cleanActor,
+        '連絡一覧',
+        existingIdx >= 0 ? '連絡更新' : lineSent ? '連絡追加（LINE送信）' : '連絡追加',
+        `${cleanMemberNo} (${cleanMethod}/${cleanDirection}${lineSent ? '・LINE送信済' : ''}) ${cleanDateTime}`,
+      );
+      invalidateWorkspaceCaches({snapshot: true});
+      res.json({ok: true, contactId: assignedId, contact: record, lineSent});
+    } catch (err: unknown) {
+      const e = err as {status?: number; message?: string};
+      res.status(e.status || 500).json({error: e.message || '連絡の保存に失敗しました'});
+    }
+  };
+  app.post('/api/workspace/contacts/add', requireDeviceAuth, requireStaffRole, handleSaveContact);
+  app.post('/api/workspace/contacts/save', requireDeviceAuth, requireStaffRole, handleSaveContact);
+
+  // ---------- 6a-2. Sync LINE Official Account Friends to Master 「LINE」 Sheet ----------
+  app.post(
+    '/api/workspace/line/sync-friends',
+    requireDeviceAuth,
+    requireStaffRole,
+    async (req: Request, res: Response) => {
+      const auth = await resolveWorkspaceAuth(req, res);
+      if (!auth) return;
+      const actor = String(req.body?.actor || '').trim() || 'スタッフ';
+
+      if (auth.mode === 'gas') {
+        try {
+          const result = await callGasBackend(auth.gasUrl, 'syncLineFriends', {actor});
+          invalidateWorkspaceCaches({snapshot: true});
+          res.json(result);
+        } catch (err) {
+          const e = err as GasSyncError;
+          res.status(e.status || 502).json({
+            error: e.message || 'LINE友だち一覧の同期に失敗しました',
+            needsGasUpdate: Boolean(e.needsGasUpdate),
+          });
+        }
+        return;
+      }
+
+      const accessToken = auth.accessToken;
+      const lineAccessToken = String(process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+      if (!lineAccessToken) {
+        res.status(400).json({error: '環境変数に LINE_CHANNEL_ACCESS_TOKEN が未設定です'});
+        return;
+      }
+
+      try {
+        const lineTab = await ensureSheetExists(
+          SERVER_CONFIG.staffSpreadsheetId,
+          LINE_FRIEND_SHEET_TITLE,
+          LINE_FRIEND_HEADERS,
+          accessToken,
+          false,
+          LINE_FRIEND_SHEET_LEGACY_TITLES,
+        );
+        const existingList = parseLineFriendRows(
+          await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, lineTab, accessToken),
+        );
+        const existingById = new Map<string, LineFriendRecord>();
+        for (const f of existingList) {
+          if (f.lineUserId) existingById.set(f.lineUserId, f);
+        }
+
+        const followerIds: string[] = [];
+        let nextToken = '';
+        for (let page = 0; page < 50; page++) {
+          const url = new URL('https://api.line.me/v2/bot/followers/ids');
+          url.searchParams.set('limit', '1000');
+          if (nextToken) url.searchParams.set('start', nextToken);
+          const resp = await fetch(url.toString(), {
+            method: 'GET',
+            headers: {Authorization: `Bearer ${lineAccessToken}`},
+          });
+          if (resp.status === 403) {
+            res.status(403).json({
+              ok: false,
+              requiresVerifiedAccount: true,
+              existingCount: existingList.length,
+              error:
+                'LINE APIの一括友だち取得は「認証済アカウント」または「プレミアムアカウント」限定の機能です（403）。未認証アカウントの場合は、マスタの「LINE」シートを作成済みのため、友だち追加やメッセージ受信時に自動で「表示名」と「LINE_USER_ID」が書き込まれます。',
+            });
+            return;
+          }
+          if (!resp.ok) {
+            res.status(resp.status).json({
+              error: `LINE友だち一覧の取得に失敗しました (HTTP ${resp.status})`,
+            });
+            return;
+          }
+          const body = (await resp.json()) as {userIds?: string[]; next?: string};
+          const ids = Array.isArray(body.userIds) ? body.userIds : [];
+          for (const id of ids) {
+            if (isValidLineUserId(id)) followerIds.push(id);
+          }
+          if (body.next) {
+            nextToken = String(body.next);
+          } else {
+            break;
+          }
+        }
+
+        const mergedById = new Map<string, LineFriendRecord>();
+        const orderedIds: string[] = [];
+
+        for (const uid of followerIds) {
+          if (mergedById.has(uid)) continue;
+          const prev = existingById.get(uid);
+          const prof = await fetchLineUserProfile(uid, lineAccessToken);
+          mergedById.set(uid, {
+            displayName: prof?.displayName || prev?.displayName || '',
+            lineId: prev?.lineId || '',
+            lineUserId: uid,
+          });
+          orderedIds.push(uid);
+        }
+
+        for (const ex of existingList) {
+          if (ex.lineUserId && !mergedById.has(ex.lineUserId)) {
+            mergedById.set(ex.lineUserId, ex);
+            orderedIds.push(ex.lineUserId);
+          }
+        }
+
+        const finalList = orderedIds.map((id) => mergedById.get(id)!);
+        const addedCount = finalList.filter((f) => !existingById.has(f.lineUserId)).length;
+
+        await clearAndWriteSheet(
+          SERVER_CONFIG.staffSpreadsheetId,
+          lineTab,
+          [LINE_FRIEND_HEADERS, ...finalList.map(lineFriendToRow)],
+          accessToken,
+        );
+        await recordWorkspaceLog(
+          accessToken,
+          actor,
+          'LINE連携',
+          '友だち一覧同期',
+          `取得: ${followerIds.length}件 / 新規: ${addedCount}件 / 合計: ${finalList.length}件`,
+        );
+        invalidateWorkspaceCaches({snapshot: true});
+        res.json({
+          ok: true,
+          fetchedCount: followerIds.length,
+          addedCount,
+          totalCount: finalList.length,
+          lineFriends: finalList,
+        });
+      } catch (err: unknown) {
+        const e = err as {status?: number; message?: string};
+        res.status(e.status || 500).json({error: e.message || 'LINE友だち一覧の同期に失敗しました'});
+      }
+    },
+  );
+
   // ---------- 6b. Soft Delete & Developer-Only Restore ----------
   app.post('/api/workspace/records/delete', requireDeviceAuth, requireStaffRole, async (req: Request, res: Response) => {
     const auth = await resolveWorkspaceAuth(req, res);
@@ -3879,6 +5750,7 @@ async function startServer() {
       'payment',
       'ticket',
       'attendance',
+      'contact',
       'staff',
       'school',
       'ticketMaster',
@@ -3963,6 +5835,18 @@ async function startServer() {
         list[idx] = {...list[idx], deleted};
         await clearAndWriteSheet(SERVER_CONFIG.memberSpreadsheetId, tab, [ATTENDANCE_HEADERS, ...list.map(attendanceToRow)], accessToken);
         await recordWorkspaceLog(accessToken, actor, '参加履歴', actionLabel, `${list[idx].attendanceId} (${list[idx].memberNo})`);
+      } else if (entity === 'contact') {
+        const tab = await ensureSheetExists(SERVER_CONFIG.memberSpreadsheetId, CONTACT_SHEET_TITLE, CONTACT_HEADERS, accessToken, false, CONTACT_SHEET_LEGACY_TITLES);
+        const rows = await readSheetRows(SERVER_CONFIG.memberSpreadsheetId, tab, accessToken);
+        const list = parseContactRows(rows);
+        const idx = list.findIndex((c) => c.contactId === id);
+        if (idx < 0) {
+          res.status(404).json({error: '対象の連絡記録が見つかりません'});
+          return;
+        }
+        list[idx] = {...list[idx], deleted};
+        await clearAndWriteSheet(SERVER_CONFIG.memberSpreadsheetId, tab, [CONTACT_HEADERS, ...list.map(contactToRow)], accessToken);
+        await recordWorkspaceLog(accessToken, actor, '連絡一覧', actionLabel, `${list[idx].contactId} (${list[idx].memberNo})`);
       } else if (entity === 'staff') {
         const tab = await ensureSheetExists(SERVER_CONFIG.staffSpreadsheetId, 'スタッフ', STAFF_HEADERS, accessToken, false);
         const rows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, tab, accessToken);
@@ -4283,22 +6167,13 @@ async function startServer() {
     const accessToken = auth.accessToken;
 
     try {
-      const masterTitles = await getSheetTitles(SERVER_CONFIG.staffSpreadsheetId, accessToken).catch(
-        (): string[] => [],
-      );
-      const staffTabName = masterTitles.includes('スタッフ')
-        ? 'スタッフ'
-        : masterTitles.includes('スタッフマスタ')
-          ? 'スタッフマスタ'
-          : masterTitles.includes('スタッフ一覧')
-            ? 'スタッフ一覧'
-            : 'スタッフ';
       const tab = await ensureSheetExists(
         SERVER_CONFIG.staffSpreadsheetId,
-        staffTabName,
+        STAFF_SHEET_TITLE,
         STAFF_HEADERS,
         accessToken,
         false,
+        STAFF_SHEET_LEGACY_TITLES,
       );
       const rows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, tab, accessToken);
       const dataRows = rows.slice(1).filter((r) => r.some(Boolean));
@@ -4820,6 +6695,7 @@ async function startServer() {
             'FALSE',
           ],
           accessToken,
+          ATTENDANCE_HEADERS,
         );
       } else if (target.waitlist.length < target.waitlistCapacity) {
         outcome = 'waitlist';
@@ -5010,8 +6886,7 @@ async function startServer() {
         if (driveCheck.ok) {
           const meta = (await driveCheck.json()) as {mimeType?: string; name?: string};
           if (meta.mimeType === 'application/vnd.google-apps.spreadsheet') {
-            const respTitles = await getSheetTitles(SERVER_CONFIG.googleFormId, accessToken);
-            const firstTab = respTitles[0];
+            const firstTab = await findFormResponseSheetTitle(SERVER_CONFIG.googleFormId, accessToken);
             if (firstTab) {
               const respRows = await readSheetRows(SERVER_CONFIG.googleFormId, firstTab, accessToken);
               const headers = respRows[0] || [];
@@ -5042,8 +6917,15 @@ async function startServer() {
 
       let masterSchools: SchoolRecord[] = [];
       try {
-        const sRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, '学校', accessToken);
-        masterSchools = parseSchoolRows(sRows);
+        const schoolTab = await findSheetTitleByRole(
+          SERVER_CONFIG.staffSpreadsheetId,
+          'school',
+          accessToken,
+        );
+        if (schoolTab) {
+          const sRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, schoolTab, accessToken);
+          masterSchools = parseSchoolRows(sRows);
+        }
       } catch {
         // Ignore if school tab not readable
       }
@@ -5428,8 +7310,7 @@ async function startServer() {
         if (driveCheck.ok) {
           const meta = (await driveCheck.json()) as {mimeType?: string; name?: string};
           if (meta.mimeType === 'application/vnd.google-apps.spreadsheet') {
-            const respTitles = await getSheetTitles(SERVER_CONFIG.googleFormId, accessToken);
-            const firstTab = respTitles[0];
+            const firstTab = await findFormResponseSheetTitle(SERVER_CONFIG.googleFormId, accessToken);
             if (firstTab) {
               const respRows = await readSheetRows(SERVER_CONFIG.googleFormId, firstTab, accessToken);
               const headers = respRows[0] || [];
@@ -5463,8 +7344,15 @@ async function startServer() {
 
       let masterSchools: SchoolRecord[] = [];
       try {
-        const sRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, '学校', accessToken);
-        masterSchools = parseSchoolRows(sRows);
+        const schoolTab = await findSheetTitleByRole(
+          SERVER_CONFIG.staffSpreadsheetId,
+          'school',
+          accessToken,
+        );
+        if (schoolTab) {
+          const sRows = await readSheetRows(SERVER_CONFIG.staffSpreadsheetId, schoolTab, accessToken);
+          masterSchools = parseSchoolRows(sRows);
+        }
       } catch {
         // Ignore if school tab not readable
       }
@@ -5734,55 +7622,225 @@ async function startServer() {
 
     const accessToken = auth.accessToken;
 
-    try {
-      const q = encodeURIComponent(
-        `'${folderId}' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/')`,
-      );
-      const fields = encodeURIComponent('files(id,name,mimeType,modifiedTime,size)');
-      const [driveRes, tagRows] = await Promise.all([
-        googleFetch(
-          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=120&supportsAllDrives=true&includeItemsFromAllDrives=true`,
-          accessToken,
-        ),
-        readSheetRows(SERVER_CONFIG.bookingSpreadsheetId, 'メディアタグ', accessToken).catch(
-          (): string[][] => [],
-        ),
-      ]);
-      if (driveRes.status === 401) {
-        res.status(401).json({error: 'Google認証が必要です'});
-        return;
-      }
-      if (!driveRes.ok) {
-        const txt = await driveRes.text();
-        res.status(driveRes.status).json({
-          error: `Googleドライブの読み込みに失敗しました (${driveRes.status})`,
-          detail: txt.slice(0, 200),
+    const isSafeDriveId = (id: string): boolean => /^[a-zA-Z0-9_-]{5,120}$/.test(id);
+    const escapeDriveQ = (val: string): string => val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+    async function fetchAllDrivePages(
+      qExpr: string,
+      fieldsExpr: string,
+      maxItems: number,
+      orderBy?: string,
+    ): Promise<{
+      files: Array<{
+        id: string;
+        name: string;
+        mimeType: string;
+        modifiedTime?: string;
+        size?: string;
+        parents?: string[];
+        shortcutDetails?: {targetId?: string; targetMimeType?: string};
+      }>;
+      status: number;
+      errorText?: string;
+    }> {
+      const collected: Array<{
+        id: string;
+        name: string;
+        mimeType: string;
+        modifiedTime?: string;
+        size?: string;
+        parents?: string[];
+        shortcutDetails?: {targetId?: string; targetMimeType?: string};
+      }> = [];
+      let pageToken = '';
+      const maxPages = 10;
+      for (let page = 0; page < maxPages; page++) {
+        const params = new URLSearchParams({
+          q: qExpr,
+          fields: `nextPageToken,${fieldsExpr}`,
+          pageSize: String(Math.min(200, Math.max(50, maxItems - collected.length))),
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true',
         });
+        if (orderBy) params.set('orderBy', orderBy);
+        if (pageToken) params.set('pageToken', pageToken);
+        const r = await googleFetch(
+          `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+          accessToken,
+        );
+        if (!r.ok) {
+          return {files: collected, status: r.status, errorText: (await r.text()).slice(0, 200)};
+        }
+        const json = (await r.json()) as {
+          nextPageToken?: string;
+          files?: Array<{
+            id: string;
+            name: string;
+            mimeType: string;
+            modifiedTime?: string;
+            size?: string;
+            parents?: string[];
+            shortcutDetails?: {targetId?: string; targetMimeType?: string};
+          }>;
+        };
+        if (Array.isArray(json.files)) {
+          collected.push(...json.files);
+        }
+        if (!json.nextPageToken || collected.length >= maxItems) break;
+        pageToken = json.nextPageToken;
+      }
+      return {files: collected, status: 200};
+    }
+
+    try {
+      const tagRowsPromise = findSheetTitleByRole(
+        SERVER_CONFIG.bookingSpreadsheetId,
+        'mediaTag',
+        accessToken,
+      )
+        .then((mtTab) =>
+          mtTab
+            ? readSheetRows(SERVER_CONFIG.bookingSpreadsheetId, mtTab, accessToken)
+            : ([] as string[][]),
+        )
+        .catch((): string[][] => []);
+
+      if (!isSafeDriveId(folderId)) {
+        res.status(400).json({error: '無効なフォルダIDです'});
         return;
       }
+
+      // 1. Recursively discover all non-trashed subfolders (BFS, batched, cycle/depth guarded)
+      const MAX_DEPTH = 10;
+      const MAX_FOLDERS = 250;
+      const BATCH_SIZE = 35;
+      const MAX_MEDIA_ITEMS = 1000;
+
+      const folderPathById = new Map<string, string>([[folderId, '']]);
+      const allFolderIds: string[] = [folderId];
+      let frontier: string[] = [folderId];
+
+      for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0 && allFolderIds.length < MAX_FOLDERS; depth++) {
+        const nextFrontier: string[] = [];
+        for (let i = 0; i < frontier.length && allFolderIds.length < MAX_FOLDERS; i += BATCH_SIZE) {
+          const batch = frontier.slice(i, i + BATCH_SIZE).filter(isSafeDriveId);
+          if (batch.length === 0) continue;
+          const parentClause = batch.map((pid) => `'${escapeDriveQ(pid)}' in parents`).join(' or ');
+          const subQ = `(${parentClause}) and trashed = false and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`;
+          const subRes = await fetchAllDrivePages(
+            subQ,
+            'files(id,name,mimeType,parents,shortcutDetails)',
+            MAX_FOLDERS - allFolderIds.length,
+          );
+          if (subRes.status === 401) {
+            res.status(401).json({error: 'Google認証が必要です'});
+            return;
+          }
+          if (subRes.status !== 200) {
+            res.status(subRes.status).json({
+              error: `Googleドライブの読み込みに失敗しました (${subRes.status})`,
+              detail: subRes.errorText,
+            });
+            return;
+          }
+          for (const entry of subRes.files) {
+            let targetFolderId = '';
+            if (entry.mimeType === 'application/vnd.google-apps.folder') {
+              targetFolderId = entry.id;
+            } else if (
+              entry.mimeType === 'application/vnd.google-apps.shortcut' &&
+              entry.shortcutDetails?.targetMimeType === 'application/vnd.google-apps.folder' &&
+              entry.shortcutDetails?.targetId
+            ) {
+              targetFolderId = entry.shortcutDetails.targetId;
+            }
+            if (!targetFolderId || !isSafeDriveId(targetFolderId)) continue;
+            if (folderPathById.has(targetFolderId)) continue;
+            const parentId = (entry.parents || []).find((p) => folderPathById.has(p)) || '';
+            const parentPath = parentId ? folderPathById.get(parentId) || '' : '';
+            const relPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+            folderPathById.set(targetFolderId, relPath);
+            allFolderIds.push(targetFolderId);
+            nextFrontier.push(targetFolderId);
+            if (allFolderIds.length >= MAX_FOLDERS) break;
+          }
+        }
+        frontier = nextFrontier;
+      }
+
+      // 2. Fetch all media files across root + all discovered subfolders in batches
+      const mediaMap = new Map<string, DriveMediaItem>();
+      const tagRows = await tagRowsPromise;
       const tagMap = new Map<string, string[]>();
+      const tagHMap = buildHeaderIndexMap(tagRows[0] || MEDIA_TAG_HEADERS);
+      const tagIdCol = tagHMap.get('ファイルID') ?? 0;
+      const tagValCol = tagHMap.get('タグ') ?? 1;
       for (const row of tagRows.slice(1)) {
-        const fid = String(row[0] || '').trim();
+        const fid = String(row[tagIdCol] || '').trim();
         if (!fid) continue;
-        const parsed = String(row[1] || '')
+        const parsed = String(row[tagValCol] || '')
           .split(/[,、]/)
           .map((t) => t.trim())
           .filter(Boolean);
         if (parsed.length > 0) tagMap.set(fid, parsed);
       }
-      const data = (await driveRes.json()) as {
-        files?: Array<{id: string; name: string; mimeType: string; modifiedTime: string; size?: string}>;
-      };
-      const items: DriveMediaItem[] = (data.files || []).map((f) => ({
-        id: f.id,
-        name: f.name,
-        mimeType: f.mimeType,
-        modifiedTime: f.modifiedTime,
-        size: f.size,
-        folder: folderKey,
-        isVideo: f.mimeType.startsWith('video/'),
-        tags: tagMap.get(f.id) || [],
-      }));
+
+      for (let i = 0; i < allFolderIds.length && mediaMap.size < MAX_MEDIA_ITEMS; i += BATCH_SIZE) {
+        const batch = allFolderIds.slice(i, i + BATCH_SIZE).filter(isSafeDriveId);
+        if (batch.length === 0) continue;
+        const parentClause = batch.map((pid) => `'${escapeDriveQ(pid)}' in parents`).join(' or ');
+        const mediaQ = `(${parentClause}) and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/' or mimeType = 'application/vnd.google-apps.shortcut')`;
+        const mediaRes = await fetchAllDrivePages(
+          mediaQ,
+          'files(id,name,mimeType,modifiedTime,size,parents,shortcutDetails)',
+          MAX_MEDIA_ITEMS - mediaMap.size,
+          'modifiedTime desc',
+        );
+        if (mediaRes.status === 401) {
+          res.status(401).json({error: 'Google認証が必要です'});
+          return;
+        }
+        if (mediaRes.status !== 200) {
+          res.status(mediaRes.status).json({
+            error: `Googleドライブの読み込みに失敗しました (${mediaRes.status})`,
+            detail: mediaRes.errorText,
+          });
+          return;
+        }
+        for (const f of mediaRes.files) {
+          let resolvedId = f.id;
+          let resolvedMime = f.mimeType || '';
+          if (resolvedMime === 'application/vnd.google-apps.shortcut') {
+            const tId = f.shortcutDetails?.targetId || '';
+            const tMime = f.shortcutDetails?.targetMimeType || '';
+            if (!tId || !isSafeDriveId(tId)) continue;
+            if (!tMime.startsWith('image/') && !tMime.startsWith('video/')) continue;
+            resolvedId = tId;
+            resolvedMime = tMime;
+          } else if (!resolvedMime.startsWith('image/') && !resolvedMime.startsWith('video/')) {
+            continue;
+          }
+          if (mediaMap.has(resolvedId)) continue;
+          const parentId = (f.parents || []).find((p) => folderPathById.has(p)) || '';
+          const relPath = parentId ? folderPathById.get(parentId) || '' : '';
+          mediaMap.set(resolvedId, {
+            id: resolvedId,
+            name: f.name,
+            mimeType: resolvedMime,
+            modifiedTime: f.modifiedTime || '',
+            size: f.size,
+            folder: folderKey,
+            folderPath: relPath || undefined,
+            isVideo: resolvedMime.startsWith('video/'),
+            tags: tagMap.get(resolvedId) || [],
+          });
+          if (mediaMap.size >= MAX_MEDIA_ITEMS) break;
+        }
+      }
+
+      const items = Array.from(mediaMap.values()).sort((a, b) =>
+        (b.modifiedTime || '').localeCompare(a.modifiedTime || ''),
+      );
       driveListCache.set(cacheKey, {items, expiresAt: Date.now() + DRIVE_LIST_TTL_MS});
       res.json({items: applyMediaTagOverlay(items)});
     } catch (err) {
@@ -5847,10 +7905,18 @@ async function startServer() {
         accessToken,
       );
       const rows = await readSheetRows(SERVER_CONFIG.bookingSpreadsheetId, tab, accessToken);
+      const mtHMap = buildHeaderIndexMap(rows[0] || MEDIA_TAG_HEADERS);
+      const mtIdCol = mtHMap.get('ファイルID') ?? 0;
+      const mtTagCol = mtHMap.get('タグ') ?? 1;
+      const mtUpdCol = mtHMap.get('更新日時') ?? 2;
       const map = new Map<string, {tags: string; updatedAt: string}>();
       for (const r of rows.slice(1)) {
-        const fid = String(r[0] || '').trim();
-        if (fid) map.set(fid, {tags: String(r[1] || '').trim(), updatedAt: String(r[2] || '').trim()});
+        const fid = String(r[mtIdCol] || '').trim();
+        if (fid)
+          map.set(fid, {
+            tags: String(r[mtTagCol] || '').trim(),
+            updatedAt: String(r[mtUpdCol] || '').trim(),
+          });
       }
       const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
       for (const u of updates) {
@@ -5998,6 +8064,7 @@ async function startServer() {
             tab,
             [created.id, cleanTags.join(', '), nowStr],
             accessToken,
+            MEDIA_TAG_HEADERS,
           );
         } catch {
           // Non-fatal
@@ -6075,15 +8142,38 @@ async function startServer() {
           }
 
           const accessToken = auth.accessToken;
-          if (sizeMode === 'thumb') {
-            const metaRes = await googleFetch(
-              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=thumbnailLink&supportsAllDrives=true`,
-              accessToken,
-            );
-            if (metaRes.ok) {
-              const meta = (await metaRes.json()) as {thumbnailLink?: string};
-              if (meta.thumbnailLink) {
-                const sizedUrl = meta.thumbnailLink.replace(/=s\d+$/, '=s480');
+          let resolvedFileId = fileId;
+          const metaRes = await googleFetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=mimeType,thumbnailLink,shortcutDetails&supportsAllDrives=true`,
+            accessToken,
+          );
+          if (metaRes.ok) {
+            const meta = (await metaRes.json()) as {
+              mimeType?: string;
+              thumbnailLink?: string;
+              shortcutDetails?: {targetId?: string};
+            };
+            if (
+              meta.mimeType === 'application/vnd.google-apps.shortcut' &&
+              meta.shortcutDetails?.targetId &&
+              /^[a-zA-Z0-9_-]{10,120}$/.test(meta.shortcutDetails.targetId)
+            ) {
+              resolvedFileId = meta.shortcutDetails.targetId;
+            }
+            if (sizeMode === 'thumb') {
+              let thumbLink = meta.thumbnailLink;
+              if (!thumbLink && resolvedFileId !== fileId) {
+                const targetMetaRes = await googleFetch(
+                  `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(resolvedFileId)}?fields=thumbnailLink&supportsAllDrives=true`,
+                  accessToken,
+                );
+                if (targetMetaRes.ok) {
+                  const targetMeta = (await targetMetaRes.json()) as {thumbnailLink?: string};
+                  thumbLink = targetMeta.thumbnailLink;
+                }
+              }
+              if (thumbLink) {
+                const sizedUrl = thumbLink.replace(/=s\d+$/, '=s480');
                 const thumbRes = await fetch(sizedUrl, {
                   headers: {Authorization: `Bearer ${accessToken}`},
                 });
@@ -6098,7 +8188,7 @@ async function startServer() {
           }
 
           const driveRes = await googleFetch(
-            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(resolvedFileId)}?alt=media&supportsAllDrives=true`,
             accessToken,
           );
           if (!driveRes.ok) return null;

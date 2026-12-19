@@ -51,6 +51,7 @@ import {
   type FormPreviewResult,
   type FormSyncNewCandidate,
   type FormSyncUpdateCandidate,
+  type LineFriendRecord,
   type MemberGender,
   type MemberProfile,
   type PaymentMethod,
@@ -106,6 +107,7 @@ interface MembersViewProps {
   attendances: AttendanceRecord[];
   schools: SchoolRecord[];
   ticketMasters: TicketMasterRecord[];
+  lineFriends?: LineFriendRecord[];
   selectedMemberNo: string;
   onSelectMemberNo: (memberNo: string) => void;
   onRefresh: () => Promise<void>;
@@ -158,6 +160,8 @@ const createEmptyMember = (): MemberProfile => ({
   initialFeePaidDate: '',
   insuranceRegisteredDate: '',
   lineId: '',
+  lineDisplayName: '',
+  lineUserId: '',
   soloAttendance: false,
   insuranceNotes: '',
   staffMemo: '',
@@ -197,6 +201,7 @@ function hydrateMemberForEdit(
     guardianPhone: normalizeJapanPhone(member.guardianPhone),
     pickup1Phone: normalizeJapanPhone(member.pickup1Phone),
     pickup2Phone: normalizeJapanPhone(member.pickup2Phone),
+    lineUserId: member.lineUserId || '',
     familyMemberNos: [...(member.familyMemberNos || [])],
   };
 }
@@ -263,6 +268,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   attendances,
   schools,
   ticketMasters,
+  lineFriends = [],
   selectedMemberNo,
   onSelectMemberNo,
   onRefresh,
@@ -429,7 +435,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
             m.memberNo.toLowerCase().includes(q) ||
             m.guardianName.toLowerCase().includes(q) ||
             m.schoolName.toLowerCase().includes(q) ||
-            shortSch.includes(q)
+            shortSch.includes(q) ||
+            (m.lineDisplayName || '').toLowerCase().includes(q) ||
+            (m.lineUserId || '').toLowerCase().includes(q)
           );
         });
 
@@ -714,6 +722,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
             if (sum.payments > 0) details.push(`入金:${sum.payments}件`);
             if (sum.tickets > 0) details.push(`チケット:${sum.tickets}件`);
             if (sum.attendances > 0) details.push(`参加:${sum.attendances}件`);
+            if ((sum.contacts ?? 0) > 0) details.push(`連絡:${sum.contacts}件`);
             if (sum.staff > 0) details.push(`スタッフ:${sum.staff}件`);
             if (sum.otherSheets > 0) details.push(`その他:${sum.otherSheets}件`);
           }
@@ -833,7 +842,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
     }
     const ids = localOrder.map((m) => m.memberNo);
     requestConfirm({
-      title: '会員名簿の並び順を保存しますか？',
+      title: '会員一覧の並び順を保存しますか？',
       description: `${ids.length}名の会員表示順をスプレッドシートへ保存します。`,
       confirmLabel: '並び順を保存',
       onConfirm: async () => {
@@ -841,7 +850,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
         setLocalOrder(null);
         setReorderMode(false);
         await onRefresh();
-        onNotify('会員名簿の並び順を保存しました');
+        onNotify('会員一覧の並び順を保存しました');
       },
     });
   };
@@ -2089,7 +2098,45 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       {field('保険料／初回利用料払い込み', 'initialFeePaidDate', 'date')}
                       {field('保険登録', 'insuranceRegisteredDate', 'date')}
                       {field('LINE ID', 'lineId')}
+                      {field('LINE表示名', 'lineDisplayName')}
+                      {field('LINE_USER_ID', 'lineUserId', 'text', 'U...')}
                     </div>
+
+                    {lineFriends.length > 0 && (
+                      <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
+                        <label className="text-[11px] font-medium text-[#6E5660] dark:text-[#CBB6BE] shrink-0">
+                          マスタ「LINE」シートから紐づけ
+                        </label>
+                        <select
+                          value={
+                            lineFriends.some((lf) => lf.lineUserId === editing.lineUserId)
+                              ? editing.lineUserId
+                              : ''
+                          }
+                          onChange={(e) => {
+                            const uid = e.target.value;
+                            if (!uid) return;
+                            const found = lineFriends.find((lf) => lf.lineUserId === uid);
+                            if (!found) return;
+                            setEditing({
+                              ...editing,
+                              lineUserId: found.lineUserId,
+                              lineDisplayName: found.displayName || editing.lineDisplayName,
+                              lineId: found.lineId || editing.lineId,
+                            });
+                          }}
+                          className="min-h-[34px] flex-1 max-w-md rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-2 text-xs text-[#3A2930] dark:text-[#F7EDF0]"
+                        >
+                          <option value="">友だち一覧から選択（自動入力）…</option>
+                          {lineFriends.map((lf) => (
+                            <option key={lf.lineUserId || lf.displayName} value={lf.lineUserId}>
+                              {lf.displayName || '(表示名なし)'}
+                              {lf.lineId ? ` / ${lf.lineId}` : ''} ({lf.lineUserId.slice(0, 10)}…)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     <label className="mt-3 inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
                       <input
@@ -2254,7 +2301,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="姓・名・ふりがな・会員番号・学校名（呼称）で検索..."
+              placeholder="姓・名・ふりがな・会員番号・学校名・LINE表示名で検索..."
               className="w-full min-h-[38px] rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] pl-9 pr-3 text-sm text-[#3A2930] dark:text-[#F7EDF0]"
             />
           </div>
@@ -2335,32 +2382,32 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
       <div className="flex items-center justify-between gap-2">
         <h1 className="hidden md:block text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
-          会員名簿
+          会員一覧
         </h1>
 
         <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-          {/* Gフォームから取得 */}
+          {/* Gフォームから取り込む */}
           <button
             type="button"
             onClick={handleSyncForms}
-            title="Gフォームから取得"
-            aria-label="Gフォームから取得"
+            title="Gフォームから取り込む"
+            aria-label="Gフォームから取り込む"
             className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded border border-[#E6C2CE] dark:border-[#54404A] bg-[#FFFFFF] dark:bg-[#261D21] px-2.5 text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] hover:bg-[#FCEEF2] dark:hover:bg-[#32262C] transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span>Gフォームから取得</span>
+            <span>Gフォームから取り込む</span>
           </button>
 
-          {/* 新規登録 */}
+          {/* 新しい会員 */}
           <button
             type="button"
             onClick={() => openEditor(createEmptyMember())}
-            title="新規登録"
-            aria-label="新規登録"
+            title="新しい会員"
+            aria-label="新しい会員"
             className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
           >
             <UserPlus className="w-4 h-4 shrink-0" />
-            <span>新規登録</span>
+            <span>新しい会員</span>
           </button>
         </div>
       </div>
@@ -2397,7 +2444,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
         <div className="rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] p-6 text-center">
           <p className="text-sm font-semibold">該当する会員がいません</p>
           <p className="mt-1 text-xs text-[#8C727D] dark:text-[#A48E96]">
-            「フォームから新規取得」で初回登録回答を取り込むか、「新規登録」から追加してください。
+            「Gフォームから取り込む」で初回登録回答を取り込むか、「新しい会員」から追加してください。
           </p>
         </div>
       ) : (
@@ -2661,7 +2708,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <FileSpreadsheet className="w-4 h-4 text-[#D45D79] dark:text-[#F29EB2] shrink-0" />
                   <h2 className="text-sm font-bold text-[#3A2930] dark:text-[#F7EDF0] truncate">
-                    Gフォームから取得
+                    Gフォームから取り込む
                   </h2>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">

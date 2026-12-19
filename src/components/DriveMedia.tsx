@@ -1,6 +1,10 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Film, Image as ImageIcon, User} from 'lucide-react';
-import {fetchDriveFileObjectUrl, getCachedDriveFileObjectUrl} from '../services/apiClient';
+import {
+  fetchDriveFileObjectUrl,
+  getCachedDriveFileMimeType,
+  getCachedDriveFileObjectUrl,
+} from '../services/apiClient';
 
 interface DriveMediaProps {
   fileId?: string;
@@ -29,8 +33,13 @@ export const DriveMedia: React.FC<DriveMediaProps> = ({
 
   const [inView, setInView] = useState(eager || size === 'full' || Boolean(initialCached));
   const [src, setSrc] = useState<string | null>(initialCached);
+  const [detectedVideo, setDetectedVideo] = useState<boolean>(() =>
+    Boolean(fileId && getCachedDriveFileMimeType(fileId)?.startsWith('video/')),
+  );
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+
+  const effectiveIsVideo = isVideo || detectedVideo;
 
   // Lazy load offscreen thumbnails via IntersectionObserver
   useEffect(() => {
@@ -58,9 +67,13 @@ export const DriveMedia: React.FC<DriveMediaProps> = ({
     setFailed(false);
     if (!fileId) {
       setSrc(null);
+      setDetectedVideo(false);
       setLoading(false);
       return;
     }
+
+    const cachedMime = getCachedDriveFileMimeType(fileId);
+    setDetectedVideo(Boolean(cachedMime?.startsWith('video/')));
 
     // Immediate memory hit (or thumb preview while full-size loads)
     const exactHit = getCachedDriveFileObjectUrl(fileId, size);
@@ -83,6 +96,10 @@ export const DriveMedia: React.FC<DriveMediaProps> = ({
     fetchDriveFileObjectUrl(fileId, requestSize).then((url) => {
       if (!active) return;
       setLoading(false);
+      const mime = getCachedDriveFileMimeType(fileId);
+      if (mime?.startsWith('video/')) {
+        setDetectedVideo(true);
+      }
       if (url) {
         setSrc(url);
       } else {
@@ -106,7 +123,7 @@ export const DriveMedia: React.FC<DriveMediaProps> = ({
       >
         {fallbackKind === 'avatar' ? (
           <User className="w-[60%] h-[60%] max-w-5 max-h-5" />
-        ) : fallbackKind === 'video' || isVideo ? (
+        ) : fallbackKind === 'video' || effectiveIsVideo ? (
           <Film className="w-6 h-6" />
         ) : (
           <ImageIcon className="w-6 h-6" />
@@ -116,7 +133,7 @@ export const DriveMedia: React.FC<DriveMediaProps> = ({
   }
 
   // Render <video> player only in full mode; grid thumbnails show crisp lightweight image preview
-  if (isVideo && size === 'full') {
+  if (effectiveIsVideo && size === 'full') {
     return (
       <video
         src={src}

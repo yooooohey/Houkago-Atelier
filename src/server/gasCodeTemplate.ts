@@ -43,7 +43,7 @@ export function buildGasSourceCode(config: {
  * 2. 「デプロイを管理」→鉛筆アイコン→「新バージョン」で再デプロイしてください。
  */
 
-const GAS_BACKEND_VERSION = 23;
+const GAS_BACKEND_VERSION = 33;
 
 /**
  * 権限承認用（コード更新後に1回だけエディタから実行してください）
@@ -124,6 +124,8 @@ const HEADERS = {
     '保険料／初回利用料払い込み',
     '保険登録',
     'LINE ID',
+    'LINE表示名',
+    'LINE_USER_ID',
     '一人登所',
     '保険備考',
     'メモ',
@@ -135,9 +137,11 @@ const HEADERS = {
   PAYMENT: ['記録ID', '会員番号', '日付', '入金返金区分', '入金区分', '振込名', '金額', 'メモ', '削除フラグ'],
   TICKET: ['チケットID', '会員番号', 'チケット種別', '有効期限', '残り回数', '使用日', '金額', 'メモ', '削除フラグ'],
   ATTENDANCE: ['参加ID', '会員番号', '参加日', '参加者名', 'メモ', '削除フラグ'],
+  CONTACT: ['連絡ID', '会員番号', '連絡日時', '連絡方法', '受発信', '会話の相手', '対応スタッフ', '内容', 'メモ', '削除フラグ'],
   STAFF: ['スタッフID', 'スタッフ区分', 'パスワード', '名前', 'サムネイル', 'スタッフ会員', '表示順', '削除フラグ'],
   SCHOOL: ['学校・園名', '呼称', '住所', '電話番号', '種別', '自治体', '削除フラグ'],
   TICKET_MASTER: ['チケット名', '利用可能時間枠', '使用可能回数', '有効期限', '価格', '削除フラグ'],
+  LINE_FRIEND: ['表示名', 'LINE ID', 'LINE_USER_ID'],
   SCHEDULE: [
     'スケジュールID',
     '日時',
@@ -147,7 +151,6 @@ const HEADERS = {
     '参加者氏名',
     '待機者氏名',
     'スタッフ氏名',
-    'メディア',
     '告知文',
     '告知リンクURL',
     'メモ',
@@ -617,17 +620,560 @@ function calculateGrade_(birthDate) {
 }
 
 var MEMBER_SHEET_NAME = '会員名簿';
-var MEMBER_SHEET_LEGACY_NAMES = ['シート1', 'Sheet1', 'プロフィール'];
+var MEMBER_SHEET_LEGACY_NAMES = ['シート1', 'Sheet1', 'プロフィール', '会員一覧'];
 var PAYMENT_SHEET_NAME = '入金一覧';
 var PAYMENT_SHEET_LEGACY_NAMES = ['入金返金履歴', '入金履歴'];
 var TICKET_SHEET_NAME = '券売一覧';
 var TICKET_SHEET_LEGACY_NAMES = ['チケット購入履歴', 'チケット履歴'];
+var ATTENDANCE_SHEET_NAME = '参加履歴';
+var ATTENDANCE_SHEET_LEGACY_NAMES = ['出席履歴'];
+var CONTACT_SHEET_NAME = '連絡一覧';
+var CONTACT_SHEET_LEGACY_NAMES = ['連絡帳', '連絡履歴'];
+var STAFF_SHEET_NAME = 'スタッフ';
+var STAFF_SHEET_LEGACY_NAMES = ['スタッフマスタ', 'スタッフ一覧'];
+var SCHOOL_SHEET_NAME = '学校';
+var SCHOOL_SHEET_LEGACY_NAMES = ['学校マスタ', '学校一覧'];
+var TICKET_MASTER_SHEET_NAME = 'チケット';
+var TICKET_MASTER_SHEET_LEGACY_NAMES = ['チケットマスタ', 'チケット一覧'];
+var LINE_FRIEND_SHEET_NAME = 'LINE';
+var LINE_FRIEND_SHEET_LEGACY_NAMES = ['LINE友だち', 'LINE友達', 'LINE一覧'];
 var BOOKING_SHEET_NAME = '予約帳';
 var BOOKING_SHEET_LEGACY_NAMES = ['予約表', 'シート1', 'Sheet1', 'スケジュール'];
 var SESSION_RECORD_SHEET_NAME = '開室録';
 var SESSION_RECORD_SHEET_LEGACY_NAMES = ['開催記録'];
+var MEDIA_TAG_SHEET_NAME = 'メディアタグ';
+var MEDIA_TAG_SHEET_LEGACY_NAMES = ['ドライブタグ'];
+var LOG_SHEET_NAME = '操作変更履歴';
+var LOG_SHEET_LEGACY_NAMES = ['操作ログ', 'ログ', 'シート1', 'Sheet1'];
+
+var SHEET_ROLE_META_KEY_ = 'atelier_sheet_role';
+var COL_META_KEY_ = 'atelier_col';
+var SHEET_GID_PROP_KEY_ = 'ATELIER_SHEET_GID_MAP_V1';
+
+var SHEET_SCHEMAS_ = {
+  profile: {
+    role: 'profile',
+    defaultTitle: MEMBER_SHEET_NAME,
+    aliases: MEMBER_SHEET_LEGACY_NAMES,
+    headers: HEADERS.PROFILE,
+    primaryKey: '会員番号',
+    uniqueHeaders: ['お子さまの姓', 'お子さまの名', 'お子さまの名前', 'おうちの方の氏名', '保護者氏名', 'LINE ID', 'LINE表示名', 'LINE_USER_ID'],
+    colAliases: {
+      'お子さまの姓': ['姓'],
+      'お子さまの名': ['名'],
+      '姓ふりがな': ['ふりがな（せい）', 'せい'],
+      '名ふりがな': ['ふりがな（めい）', 'めい'],
+      'おうちの方の氏名': ['保護者氏名'],
+      'LINE表示名': ['LINE名', 'LINEアカウント名'],
+      'LINE_USER_ID': ['LINE User ID', 'LINEユーザーID', 'userId'],
+      'メモ': ['管理メモ'],
+      '家族': ['家族会員'],
+      'パスワード': ['PW', 'Password'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  payment: {
+    role: 'payment',
+    defaultTitle: PAYMENT_SHEET_NAME,
+    aliases: PAYMENT_SHEET_LEGACY_NAMES,
+    headers: HEADERS.PAYMENT,
+    primaryKey: '記録ID',
+    uniqueHeaders: ['入金返金区分', '振込名', '振込名（半角カタカナ）'],
+    colAliases: {
+      '記録ID': ['ID'],
+      '入金返金区分': ['区分'],
+      '入金区分': ['支払方法', '決済方法'],
+      '振込名': ['振込名（半角カタカナ）', '振込名義'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  ticket: {
+    role: 'ticket',
+    defaultTitle: TICKET_SHEET_NAME,
+    aliases: TICKET_SHEET_LEGACY_NAMES,
+    headers: HEADERS.TICKET,
+    primaryKey: 'チケットID',
+    uniqueHeaders: ['チケットID', 'チケット種別', '残り回数', '使用日'],
+    colAliases: {
+      'チケットID': ['ID'],
+      'チケット種別': ['種別'],
+      '金額': ['価格'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  attendance: {
+    role: 'attendance',
+    defaultTitle: ATTENDANCE_SHEET_NAME,
+    aliases: ATTENDANCE_SHEET_LEGACY_NAMES,
+    headers: HEADERS.ATTENDANCE,
+    primaryKey: '参加ID',
+    uniqueHeaders: ['参加ID', '参加日', '参加者名'],
+    colAliases: {
+      '参加ID': ['ID'],
+      '参加日': ['日付'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  contact: {
+    role: 'contact',
+    defaultTitle: CONTACT_SHEET_NAME,
+    aliases: CONTACT_SHEET_LEGACY_NAMES,
+    headers: HEADERS.CONTACT,
+    primaryKey: '連絡ID',
+    uniqueHeaders: ['連絡ID', '連絡日時', '連絡方法', '受発信', '会話の相手', '連絡してきた人物名前', '対応スタッフ'],
+    colAliases: {
+      '連絡ID': ['ID'],
+      '連絡日時': ['日時', '日付'],
+      '連絡方法': ['方法', '手段'],
+      '受発信': ['送受信', '区分', '方向'],
+      '会話の相手': ['連絡してきた人物名前', '連絡者', '送信者', '相手'],
+      '対応スタッフ': ['スタッフ', '担当者'],
+      '内容': ['本文', 'メッセージ'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  staff: {
+    role: 'staff',
+    defaultTitle: STAFF_SHEET_NAME,
+    aliases: STAFF_SHEET_LEGACY_NAMES,
+    headers: HEADERS.STAFF,
+    primaryKey: 'スタッフID',
+    uniqueHeaders: ['スタッフID', 'スタッフ区分', 'スタッフ会員'],
+    colAliases: {
+      'スタッフID': ['スタッフ番号', 'ID'],
+      'スタッフ区分': ['区分', '役割'],
+      'パスワード': ['PW', 'Password'],
+      '名前': ['氏名', 'スタッフ名'],
+      'スタッフ会員': ['会員番号'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  school: {
+    role: 'school',
+    defaultTitle: SCHOOL_SHEET_NAME,
+    aliases: SCHOOL_SHEET_LEGACY_NAMES,
+    headers: HEADERS.SCHOOL,
+    primaryKey: '学校・園名',
+    uniqueHeaders: ['学校・園名', '呼称', '自治体'],
+    colAliases: {
+      '学校・園名': ['学校名', '名前', '名称'],
+      '呼称': ['略称'],
+      '住所': ['所在地'],
+      '電話番号': ['連絡先', 'TEL'],
+      '種別': ['区分'],
+      '自治体': ['市区町村'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  ticketMaster: {
+    role: 'ticketMaster',
+    defaultTitle: TICKET_MASTER_SHEET_NAME,
+    aliases: TICKET_MASTER_SHEET_LEGACY_NAMES,
+    headers: HEADERS.TICKET_MASTER,
+    primaryKey: 'チケット名',
+    uniqueHeaders: ['チケット名', '利用可能時間枠', '使用可能回数'],
+    colAliases: {
+      'チケット名': ['チケット種別', '名称', '名前'],
+      '利用可能時間枠': ['時間枠', '利用時間枠'],
+      '使用可能回数': ['回数'],
+      '有効期限': ['有効期間', '期限'],
+      '価格': ['金額', '料金'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  lineFriend: {
+    role: 'lineFriend',
+    defaultTitle: LINE_FRIEND_SHEET_NAME,
+    aliases: LINE_FRIEND_SHEET_LEGACY_NAMES,
+    headers: HEADERS.LINE_FRIEND,
+    primaryKey: 'LINE_USER_ID',
+    uniqueHeaders: ['LINE_USER_ID', '表示名'],
+    colAliases: {
+      '表示名': ['LINE表示名', '名前', 'LINE名'],
+      'LINE ID': ['LINEID'],
+      'LINE_USER_ID': ['LINE User ID', 'LINEユーザーID', 'userId'],
+    },
+  },
+  schedule: {
+    role: 'schedule',
+    defaultTitle: BOOKING_SHEET_NAME,
+    aliases: BOOKING_SHEET_LEGACY_NAMES,
+    headers: HEADERS.SCHEDULE,
+    primaryKey: 'スケジュールID',
+    uniqueHeaders: ['参加枠', '待機枠', '待機者氏名', 'カレンダーID'],
+    colAliases: {
+      'スケジュールID': ['ID'],
+      '日時': ['日付'],
+      '告知リンクURL': ['告知URL'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  sessionRecord: {
+    role: 'sessionRecord',
+    defaultTitle: SESSION_RECORD_SHEET_NAME,
+    aliases: SESSION_RECORD_SHEET_LEGACY_NAMES,
+    headers: HEADERS.SESSION_RECORD,
+    primaryKey: '記録ID',
+    uniqueHeaders: ['スケジュールID', '参加者氏名', 'スタッフ氏名'],
+    colAliases: {
+      '記録ID': ['ID'],
+      '日時': ['日付'],
+      '削除フラグ': ['削除'],
+    },
+  },
+  mediaTag: {
+    role: 'mediaTag',
+    defaultTitle: MEDIA_TAG_SHEET_NAME,
+    aliases: MEDIA_TAG_SHEET_LEGACY_NAMES,
+    headers: HEADERS.MEDIA_TAG,
+    primaryKey: 'ファイルID',
+    uniqueHeaders: ['ファイルID', 'タグ'],
+    colAliases: {},
+  },
+  log: {
+    role: 'log',
+    defaultTitle: LOG_SHEET_NAME,
+    aliases: LOG_SHEET_LEGACY_NAMES,
+    headers: HEADERS.LOG,
+    primaryKey: '',
+    uniqueHeaders: ['操作者', 'カテゴリ', '操作', '詳細'],
+    colAliases: {
+      '日時': ['タイムスタンプ'],
+    },
+  },
+};
+
+function colIndexToLetter_(col1) {
+  var s = '';
+  var n = col1;
+  while (n > 0) {
+    var rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function loadSheetGidMap_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(SHEET_GID_PROP_KEY_);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch (_e) {}
+  return {};
+}
+
+function saveSheetGid_(ss, role, sheetId) {
+  if (!ss || !role || sheetId == null) return;
+  try {
+    var map = loadSheetGidMap_();
+    var key = ss.getId() + ':' + role;
+    if (String(map[key]) === String(sheetId)) return;
+    map[key] = sheetId;
+    PropertiesService.getScriptProperties().setProperty(SHEET_GID_PROP_KEY_, JSON.stringify(map));
+  } catch (_e) {}
+}
+
+function getSheetRoleMeta_(sheet) {
+  if (!sheet) return '';
+  try {
+    var metas = sheet.getDeveloperMetadata();
+    for (var i = 0; i < metas.length; i++) {
+      if (metas[i].getKey() === SHEET_ROLE_META_KEY_) {
+        return String(metas[i].getValue() || '').trim();
+      }
+    }
+  } catch (_e) {}
+  return '';
+}
+
+function tagSheetRole_(ss, sheet, role) {
+  if (!ss || !sheet || !role) return;
+  try {
+    var existing = getSheetRoleMeta_(sheet);
+    if (existing !== role) {
+      if (existing) {
+        var metas = sheet.getDeveloperMetadata();
+        for (var i = 0; i < metas.length; i++) {
+          if (metas[i].getKey() === SHEET_ROLE_META_KEY_) {
+            metas[i].remove();
+          }
+        }
+      }
+      sheet.addDeveloperMetadata(
+        SHEET_ROLE_META_KEY_,
+        role,
+        SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT,
+      );
+    }
+  } catch (_e) {}
+  saveSheetGid_(ss, role, sheet.getSheetId());
+}
+
+function getSheetColumnMetaMap_(sheet) {
+  var colToKey = {};
+  var keyToCol = {};
+  if (!sheet) return { colToKey: colToKey, keyToCol: keyToCol };
+  try {
+    var metas = sheet
+      .createDeveloperMetadataFinder()
+      .withKey(COL_META_KEY_)
+      .withLocationType(SpreadsheetApp.DeveloperMetadataLocationType.COLUMN)
+      .find();
+    for (var i = 0; i < metas.length; i++) {
+      var loc = metas[i].getLocation();
+      var colRange = loc && loc.getColumn ? loc.getColumn() : null;
+      if (!colRange) continue;
+      var col0 = colRange.getColumn() - 1;
+      var val = String(metas[i].getValue() || '').trim();
+      if (col0 >= 0 && val && colToKey[col0] === undefined && keyToCol[val] === undefined) {
+        colToKey[col0] = val;
+        keyToCol[val] = col0;
+      }
+    }
+  } catch (_e) {}
+  return { colToKey: colToKey, keyToCol: keyToCol };
+}
+
+function tagSheetColumns_(sheet, col0ToCanonicalMap) {
+  if (!sheet || !col0ToCanonicalMap) return;
+  var keys = Object.keys(col0ToCanonicalMap);
+  if (keys.length === 0) return;
+  try {
+    var existing = getSheetColumnMetaMap_(sheet);
+    var maxCols = sheet.getMaxColumns();
+    for (var i = 0; i < keys.length; i++) {
+      var col0 = Number(keys[i]);
+      var canonicalKey = String(col0ToCanonicalMap[keys[i]] || '').trim();
+      if (isNaN(col0) || col0 < 0 || !canonicalKey) continue;
+      if (existing.colToKey[col0] === canonicalKey) continue;
+      if (existing.keyToCol[canonicalKey] !== undefined) continue;
+      var col1 = col0 + 1;
+      if (col1 > maxCols) {
+        sheet.insertColumnsAfter(maxCols, col1 - maxCols);
+        maxCols = sheet.getMaxColumns();
+      }
+      var letter = colIndexToLetter_(col1);
+      sheet
+        .getRange(letter + ':' + letter)
+        .addDeveloperMetadata(
+          COL_META_KEY_,
+          canonicalKey,
+          SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT,
+        );
+      existing.colToKey[col0] = canonicalKey;
+      existing.keyToCol[canonicalKey] = col0;
+    }
+  } catch (_e) {}
+}
+
+function inferRoleFromTitleOrHeaders_(desiredTitle, headers) {
+  var roles = Object.keys(SHEET_SCHEMAS_);
+  if (headers && headers.length > 0) {
+    for (var i = 0; i < roles.length; i++) {
+      var sc = SHEET_SCHEMAS_[roles[i]];
+      if (sc.headers === headers) return sc.role;
+    }
+    var hJoined = headers.join('|');
+    for (var j = 0; j < roles.length; j++) {
+      if (SHEET_SCHEMAS_[roles[j]].headers.join('|') === hJoined) {
+        return SHEET_SCHEMAS_[roles[j]].role;
+      }
+    }
+  }
+  var t = String(desiredTitle || '').trim();
+  if (t) {
+    for (var k = 0; k < roles.length; k++) {
+      var sc2 = SHEET_SCHEMAS_[roles[k]];
+      if (sc2.defaultTitle === t) return sc2.role;
+    }
+    for (var m = 0; m < roles.length; m++) {
+      var sc3 = SHEET_SCHEMAS_[roles[m]];
+      if (sc3.aliases && sc3.aliases.indexOf(t) >= 0) return sc3.role;
+    }
+  }
+  return '';
+}
+
+function buildCanonicalAliasLookup_(schema) {
+  var lookup = {};
+  if (!schema) return lookup;
+  (schema.headers || []).forEach(function (h) {
+    lookup[h] = h;
+  });
+  var aliases = schema.colAliases || {};
+  Object.keys(aliases).forEach(function (canonical) {
+    (aliases[canonical] || []).forEach(function (al) {
+      if (!lookup[al]) lookup[al] = canonical;
+    });
+  });
+  return lookup;
+}
+
+function scoreSheetAgainstSchema_(sheet, schema) {
+  if (!sheet || !schema || sheet.getLastRow() === 0) return 0;
+  var lastCol = Math.max(1, sheet.getLastColumn());
+  var headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0] || [];
+  var colMeta = getSheetColumnMetaMap_(sheet);
+  var lookup = buildCanonicalAliasLookup_(schema);
+  var matched = {};
+  var matchedCount = 0;
+  var uniqueHit = false;
+  var uniqueSet = {};
+  (schema.uniqueHeaders || []).forEach(function (u) {
+    uniqueSet[u] = true;
+  });
+
+  for (var c = 0; c < headerRow.length; c++) {
+    var key = colMeta.colToKey[c] || String(headerRow[c] || '').trim();
+    if (!key) continue;
+    var canonical = lookup[key];
+    if (canonical && !matched[canonical]) {
+      matched[canonical] = true;
+      matchedCount++;
+    }
+    if (uniqueSet[key] || (canonical && uniqueSet[canonical])) {
+      uniqueHit = true;
+    }
+  }
+  if (matchedCount === 0) return 0;
+  // Distinguish schedule vs sessionRecord: schedule has 参加枠/待機枠, sessionRecord has 記録ID
+  if (schema.role === 'schedule' && matched['記録ID'] && !matched['参加枠']) return 0;
+  if (schema.role === 'sessionRecord' && matched['参加枠']) return 0;
+  if (schema.role === 'payment' && matched['スケジュールID']) return 0;
+  if (schema.role === 'sessionRecord' && matched['入金返金区分']) return 0;
+
+  return matchedCount * 10 + (uniqueHit ? 25 : 0);
+}
+
+function findRoleSheet_(ss, role) {
+  if (!ss || !role) return null;
+  var schema = SHEET_SCHEMAS_[role];
+  if (!schema) return null;
+  var sheets = ss.getSheets();
+
+  // 1. Immutable Sheet DeveloperMetadata match (survives tab rename & reorder)
+  try {
+    var metas = ss
+      .createDeveloperMetadataFinder()
+      .withKey(SHEET_ROLE_META_KEY_)
+      .withValue(role)
+      .withLocationType(SpreadsheetApp.DeveloperMetadataLocationType.SHEET)
+      .find();
+    for (var i = 0; i < metas.length; i++) {
+      var loc = metas[i].getLocation();
+      var foundSheet = loc && loc.getSheet ? loc.getSheet() : null;
+      if (foundSheet) {
+        saveSheetGid_(ss, role, foundSheet.getSheetId());
+        return foundSheet;
+      }
+    }
+  } catch (_e) {}
+
+  // 2. Saved immutable Sheet GID match (survives tab rename & reorder)
+  var gidMap = loadSheetGidMap_();
+  var savedGid = gidMap[ss.getId() + ':' + role];
+  if (savedGid !== undefined && savedGid !== null) {
+    for (var g = 0; g < sheets.length; g++) {
+      if (String(sheets[g].getSheetId()) === String(savedGid)) {
+        var existingRole = getSheetRoleMeta_(sheets[g]);
+        if (!existingRole || existingRole === role) {
+          tagSheetRole_(ss, sheets[g], role);
+          return sheets[g];
+        }
+      }
+    }
+  }
+
+  // 3. Default title or legacy alias match (skipping sheets owned by another role)
+  var nameCandidates = [schema.defaultTitle].concat(schema.aliases || []);
+  for (var n = 0; n < nameCandidates.length; n++) {
+    var byName = ss.getSheetByName(nameCandidates[n]);
+    if (byName) {
+      var ownerRole = getSheetRoleMeta_(byName);
+      if (!ownerRole || ownerRole === role) {
+        // Avoid grabbing generic シート1/Sheet1 when headers belong to another schema
+        if (
+          (nameCandidates[n] === 'シート1' || nameCandidates[n] === 'Sheet1') &&
+          byName.getLastRow() > 0 &&
+          scoreSheetAgainstSchema_(byName, schema) === 0
+        ) {
+          continue;
+        }
+        tagSheetRole_(ss, byName, role);
+        return byName;
+      }
+    }
+  }
+
+  // 4. Header / Column-Metadata fingerprint match across all tabs
+  var bestSheet = null;
+  var bestScore = 0;
+  for (var s = 0; s < sheets.length; s++) {
+    var candidate = sheets[s];
+    var candRole = getSheetRoleMeta_(candidate);
+    if (candRole && candRole !== role) continue;
+    var scScore = scoreSheetAgainstSchema_(candidate, schema);
+    if (scScore > bestScore) {
+      bestScore = scScore;
+      bestSheet = candidate;
+    }
+  }
+  if (bestSheet && bestScore >= 20) {
+    tagSheetRole_(ss, bestSheet, role);
+    return bestSheet;
+  }
+
+  return null;
+}
+
+function ensureRoleSheet_(ss, role, fallbackEmptyFirst) {
+  var schema = SHEET_SCHEMAS_[role];
+  if (!schema) return null;
+  var existing = findRoleSheet_(ss, role);
+  if (existing) {
+    if (existing.getLastRow() === 0) {
+      existing.getRange(1, 1, 1, schema.headers.length).setValues([schema.headers]);
+      var initCols = {};
+      for (var c = 0; c < schema.headers.length; c++) initCols[c] = schema.headers[c];
+      tagSheetColumns_(existing, initCols);
+    }
+    return existing;
+  }
+
+  // Optional: use an untagged completely empty sheet on brand-new spreadsheets (never renames user's non-empty tabs)
+  if (fallbackEmptyFirst) {
+    var sheets = ss.getSheets();
+    for (var i = 0; i < sheets.length; i++) {
+      var sh = sheets[i];
+      if (sh.getLastRow() === 0 && !getSheetRoleMeta_(sh)) {
+        sh.getRange(1, 1, 1, schema.headers.length).setValues([schema.headers]);
+        tagSheetRole_(ss, sh, role);
+        var cols0 = {};
+        for (var c0 = 0; c0 < schema.headers.length; c0++) cols0[c0] = schema.headers[c0];
+        tagSheetColumns_(sh, cols0);
+        return sh;
+      }
+    }
+  }
+
+  var created = ss.insertSheet(schema.defaultTitle);
+  created.getRange(1, 1, 1, schema.headers.length).setValues([schema.headers]);
+  tagSheetRole_(ss, created, role);
+  var newCols = {};
+  for (var ci = 0; ci < schema.headers.length; ci++) newCols[ci] = schema.headers[ci];
+  tagSheetColumns_(created, newCols);
+  return created;
+}
 
 function findSheetByAliases_(ss, desiredTitle, legacyAliases) {
+  var role = inferRoleFromTitleOrHeaders_(desiredTitle, null);
+  if (role) {
+    var byRole = findRoleSheet_(ss, role);
+    if (byRole) return byRole;
+  }
   var sheet = ss.getSheetByName(desiredTitle);
   if (sheet) return sheet;
   var aliases = legacyAliases || [];
@@ -640,6 +1186,10 @@ function findSheetByAliases_(ss, desiredTitle, legacyAliases) {
 }
 
 function findOptionalSheetByAliases_(ss, desiredTitle, legacyAliases) {
+  var role = inferRoleFromTitleOrHeaders_(desiredTitle, null);
+  if (role) {
+    return findRoleSheet_(ss, role);
+  }
   var sheet = ss.getSheetByName(desiredTitle);
   if (sheet) return sheet;
   var aliases = legacyAliases || [];
@@ -651,96 +1201,318 @@ function findOptionalSheetByAliases_(ss, desiredTitle, legacyAliases) {
 }
 
 function ensureSheet_(ss, desiredTitle, headers, fallbackFirst, legacyAliases) {
+  var role = inferRoleFromTitleOrHeaders_(desiredTitle, headers);
+  if (role) {
+    return ensureRoleSheet_(ss, role, Boolean(fallbackFirst));
+  }
   var sheet = ss.getSheetByName(desiredTitle);
   if (sheet) {
-    if (sheet.getLastRow() === 0) {
+    if (sheet.getLastRow() === 0 && headers && headers.length > 0) {
       sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     }
     return sheet;
   }
-  var candidate = null;
   var aliases = legacyAliases || [];
   for (var i = 0; i < aliases.length; i++) {
     var alt = ss.getSheetByName(aliases[i]);
     if (alt) {
-      candidate = alt;
-      break;
-    }
-  }
-  var sheets = ss.getSheets();
-  if (!candidate && fallbackFirst && sheets.length > 0) {
-    var first = sheets[0];
-    if (first.getLastRow() === 0) {
-      candidate = first;
-    } else {
-      var firstRow = first.getRange(1, 1, 1, Math.max(1, first.getLastColumn())).getDisplayValues()[0];
-      if (firstRow.indexOf(headers[0]) >= 0) {
-        candidate = first;
+      if (alt.getLastRow() === 0 && headers && headers.length > 0) {
+        alt.getRange(1, 1, 1, headers.length).setValues([headers]);
       }
+      return alt;
     }
-  }
-  if (candidate) {
-    if (candidate.getName() !== desiredTitle) {
-      try {
-        candidate.setName(desiredTitle);
-      } catch (_renameErr) {
-        // Keep existing name if rename fails
-      }
-    }
-    if (candidate.getLastRow() === 0) {
-      candidate.getRange(1, 1, 1, headers.length).setValues([headers]);
-    }
-    return candidate;
   }
   sheet = ss.insertSheet(desiredTitle);
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  if (headers && headers.length > 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
   return sheet;
 }
 
 function resolveMemberSheet_(ss) {
-  return ensureSheet_(ss, MEMBER_SHEET_NAME, HEADERS.PROFILE, true, MEMBER_SHEET_LEGACY_NAMES);
+  return ensureRoleSheet_(ss, 'profile', true);
 }
 
 function resolveBookingSheet_(ss) {
-  return ensureSheet_(ss, BOOKING_SHEET_NAME, HEADERS.SCHEDULE, true, BOOKING_SHEET_LEGACY_NAMES);
+  return ensureRoleSheet_(ss, 'schedule', true);
 }
 
 function resolvePaymentSheet_(ss) {
-  return ensureSheet_(ss, PAYMENT_SHEET_NAME, HEADERS.PAYMENT, false, PAYMENT_SHEET_LEGACY_NAMES);
+  return ensureRoleSheet_(ss, 'payment', false);
 }
 
 function resolveTicketSheet_(ss) {
-  return ensureSheet_(ss, TICKET_SHEET_NAME, HEADERS.TICKET, false, TICKET_SHEET_LEGACY_NAMES);
+  return ensureRoleSheet_(ss, 'ticket', false);
+}
+
+function resolveAttendanceSheet_(ss) {
+  return ensureRoleSheet_(ss, 'attendance', false);
+}
+
+function resolveContactSheet_(ss) {
+  return ensureRoleSheet_(ss, 'contact', false);
+}
+
+function resolveSchoolSheet_(ss) {
+  return ensureRoleSheet_(ss, 'school', false);
+}
+
+function resolveTicketMasterSheet_(ss) {
+  return ensureRoleSheet_(ss, 'ticketMaster', false);
+}
+
+function resolveLineFriendSheet_(ss) {
+  return ensureRoleSheet_(ss, 'lineFriend', false);
 }
 
 function resolveSessionRecordSheet_(ss) {
-  return ensureSheet_(
-    ss,
-    SESSION_RECORD_SHEET_NAME,
-    HEADERS.SESSION_RECORD,
-    false,
-    SESSION_RECORD_SHEET_LEGACY_NAMES,
-  );
+  return ensureRoleSheet_(ss, 'sessionRecord', false);
+}
+
+function resolveMediaTagSheet_(ss) {
+  return ensureRoleSheet_(ss, 'mediaTag', false);
+}
+
+function resolveLogSheet_(ss) {
+  return ensureRoleSheet_(ss, 'log', true);
+}
+
+function detectSheetSchema_(sheet, rawHeaders) {
+  var role = getSheetRoleMeta_(sheet);
+  if (role && SHEET_SCHEMAS_[role]) return SHEET_SCHEMAS_[role];
+  var bestSchema = null;
+  var bestScore = 0;
+  var roles = Object.keys(SHEET_SCHEMAS_);
+  for (var i = 0; i < roles.length; i++) {
+    var sc = SHEET_SCHEMAS_[roles[i]];
+    var score = scoreSheetAgainstSchema_(sheet, sc);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSchema = sc;
+    }
+  }
+  if (bestSchema && bestScore >= 20) return bestSchema;
+  if (rawHeaders && rawHeaders.length > 0) {
+    var byH = inferRoleFromTitleOrHeaders_('', rawHeaders);
+    if (byH && SHEET_SCHEMAS_[byH]) return SHEET_SCHEMAS_[byH];
+  }
+  return null;
 }
 
 function readDisplayRows_(sheet) {
   if (!sheet || sheet.getLastRow() === 0) return [];
-  return sheet.getDataRange().getDisplayValues();
+  var rawRows = sheet.getDataRange().getDisplayValues();
+  if (rawRows.length === 0) return [];
+  var rawHeaders = rawRows[0] || [];
+  var colMeta = getSheetColumnMetaMap_(sheet);
+  var schema = detectSheetSchema_(sheet, rawHeaders);
+  var lookup = buildCanonicalAliasLookup_(schema);
+  var claimedCanonical = {};
+  Object.keys(colMeta.keyToCol).forEach(function (k) {
+    claimedCanonical[k] = true;
+  });
+
+  var newlyMatchedCols = {};
+  var virtualHeaders = rawHeaders.map(function (h, c) {
+    if (colMeta.colToKey[c]) {
+      return colMeta.colToKey[c];
+    }
+    var trimmed = String(h || '').trim();
+    var canonical = lookup[trimmed];
+    if (canonical && !claimedCanonical[canonical]) {
+      claimedCanonical[canonical] = true;
+      newlyMatchedCols[c] = canonical;
+      return canonical;
+    }
+    return trimmed;
+  });
+
+  if (Object.keys(newlyMatchedCols).length > 0) {
+    tagSheetColumns_(sheet, newlyMatchedCols);
+  }
+
+  return [virtualHeaders].concat(rawRows.slice(1));
+}
+
+function resolveColumnLayoutForWrite_(sheet, canonicalHeaders) {
+  var prevLastRow = sheet.getLastRow();
+  var prevLastCol = sheet.getLastColumn();
+  var existingRows = prevLastRow > 0 ? sheet.getDataRange().getDisplayValues() : [];
+  var existingHeaders = existingRows.length > 0 ? existingRows[0].slice() : [];
+  var colMeta = getSheetColumnMetaMap_(sheet);
+  var role = inferRoleFromTitleOrHeaders_('', canonicalHeaders) || getSheetRoleMeta_(sheet);
+  var schema = role && SHEET_SCHEMAS_[role] ? SHEET_SCHEMAS_[role] : null;
+  var aliasMap = schema && schema.colAliases ? schema.colAliases : {};
+
+  var outHeaders = existingHeaders.slice();
+  var canonicalToPhys = {};
+  var usedPhysCols = {};
+  var colsToTag = {};
+
+  // Pass 1: Honor immutable Column DeveloperMetadata (survives column rename & reorder)
+  for (var i = 0; i < canonicalHeaders.length; i++) {
+    var key = canonicalHeaders[i];
+    var pCol = colMeta.keyToCol[key];
+    var matchedViaAlias = false;
+    if (pCol === undefined && aliasMap[key]) {
+      var alList = aliasMap[key];
+      for (var ai = 0; ai < alList.length; ai++) {
+        var alCol = colMeta.keyToCol[alList[ai]];
+        if (alCol !== undefined && !usedPhysCols[alCol]) {
+          pCol = alCol;
+          matchedViaAlias = true;
+          break;
+        }
+      }
+    }
+    if (pCol !== undefined) {
+      canonicalToPhys[key] = pCol;
+      usedPhysCols[pCol] = true;
+      if (matchedViaAlias) {
+        colsToTag[pCol] = key;
+      }
+      while (outHeaders.length <= pCol) outHeaders.push('');
+      if (!String(outHeaders[pCol] || '').trim()) {
+        outHeaders[pCol] = key;
+      }
+    }
+  }
+
+  // Pass 2: Match untagged columns by exact header or alias
+  for (var j = 0; j < canonicalHeaders.length; j++) {
+    var key2 = canonicalHeaders[j];
+    if (canonicalToPhys[key2] !== undefined) continue;
+    var candidates = [key2].concat(aliasMap[key2] || []);
+    var matchedCol = -1;
+    for (var ci = 0; ci < candidates.length && matchedCol < 0; ci++) {
+      for (var c = 0; c < existingHeaders.length; c++) {
+        if (usedPhysCols[c]) continue;
+        if (String(existingHeaders[c] || '').trim() === candidates[ci]) {
+          matchedCol = c;
+          break;
+        }
+      }
+    }
+    if (matchedCol >= 0) {
+      canonicalToPhys[key2] = matchedCol;
+      usedPhysCols[matchedCol] = true;
+      colsToTag[matchedCol] = key2;
+    }
+  }
+
+  // Pass 3: Append any genuinely new canonical columns (e.g. newly added LINE表示名)
+  for (var k = 0; k < canonicalHeaders.length; k++) {
+    var key3 = canonicalHeaders[k];
+    if (canonicalToPhys[key3] !== undefined) continue;
+    var newCol = outHeaders.length;
+    outHeaders.push(key3);
+    canonicalToPhys[key3] = newCol;
+    usedPhysCols[newCol] = true;
+    colsToTag[newCol] = key3;
+  }
+
+  var extraCols = [];
+  for (var ec = 0; ec < outHeaders.length; ec++) {
+    if (!usedPhysCols[ec]) extraCols.push(ec);
+  }
+
+  return {
+    schema: schema,
+    prevLastRow: prevLastRow,
+    prevLastCol: prevLastCol,
+    existingRows: existingRows,
+    outHeaders: outHeaders,
+    canonicalToPhys: canonicalToPhys,
+    colsToTag: colsToTag,
+    extraCols: extraCols,
+  };
+}
+
+function normalizeExtraRowKey_(raw, primaryKey) {
+  var s = String(raw == null ? '' : raw).trim().replace(/^'+/, '');
+  if (!s) return '';
+  if (primaryKey === '会員番号') return formatMemberNo3Digit_(s);
+  return s;
 }
 
 function writeAllRows_(sheet, rows) {
-  sheet.clearContents();
-  if (rows.length === 0) return;
-  var maxCols = 0;
-  rows.forEach(function (r) {
-    if (r.length > maxCols) maxCols = r.length;
-  });
-  var normalized = rows.map(function (r) {
-    var copy = r.slice();
-    while (copy.length < maxCols) copy.push('');
-    return copy;
-  });
-  sheet.getRange(1, 1, normalized.length, maxCols).setValues(normalized);
+  if (!rows || rows.length === 0) {
+    sheet.clearContents();
+    return;
+  }
+  var canonicalHeaders = rows[0] || [];
+  var dataRows = rows.slice(1);
+  var layout = resolveColumnLayoutForWrite_(sheet, canonicalHeaders);
+  var totalCols = layout.outHeaders.length;
+
+  // Preserve cell values of any user-added custom columns by matching primary key
+  var extraByKey = {};
+  var primaryKey = layout.schema ? layout.schema.primaryKey : '';
+  var pkCanonicalIdx = primaryKey ? canonicalHeaders.indexOf(primaryKey) : -1;
+  var pkPhysIdx = primaryKey && layout.canonicalToPhys[primaryKey] !== undefined ? layout.canonicalToPhys[primaryKey] : -1;
+  if (layout.extraCols.length > 0 && pkPhysIdx >= 0 && layout.existingRows.length > 1) {
+    for (var er = 1; er < layout.existingRows.length; er++) {
+      var kVal = normalizeExtraRowKey_(layout.existingRows[er][pkPhysIdx], primaryKey);
+      if (kVal && !extraByKey[kVal]) {
+        extraByKey[kVal] = layout.existingRows[er];
+      }
+    }
+  }
+
+  var outRows = [layout.outHeaders];
+  for (var r = 0; r < dataRows.length; r++) {
+    var srcRow = dataRows[r] || [];
+    var physRow = [];
+    for (var z = 0; z < totalCols; z++) physRow.push('');
+
+    if (layout.extraCols.length > 0 && pkCanonicalIdx >= 0) {
+      var rowKey = normalizeExtraRowKey_(srcRow[pkCanonicalIdx], primaryKey);
+      var prevRow = rowKey ? extraByKey[rowKey] : null;
+      if (prevRow) {
+        for (var ei = 0; ei < layout.extraCols.length; ei++) {
+          var ecIdx = layout.extraCols[ei];
+          if (prevRow[ecIdx] !== undefined) physRow[ecIdx] = prevRow[ecIdx];
+        }
+      }
+    }
+
+    for (var hi = 0; hi < canonicalHeaders.length; hi++) {
+      var pCol = layout.canonicalToPhys[canonicalHeaders[hi]];
+      if (pCol !== undefined) {
+        physRow[pCol] = srcRow[hi] !== undefined ? srcRow[hi] : '';
+      }
+    }
+    outRows.push(physRow);
+  }
+
+  sheet.getRange(1, 1, outRows.length, totalCols).setValues(outRows);
+  if (layout.prevLastRow > outRows.length) {
+    var clearCols = Math.max(layout.prevLastCol, totalCols);
+    sheet
+      .getRange(outRows.length + 1, 1, layout.prevLastRow - outRows.length, clearCols)
+      .clearContent();
+  }
+  tagSheetColumns_(sheet, layout.colsToTag);
+}
+
+function appendCanonicalRow_(sheet, canonicalHeaders, canonicalValues) {
+  var layout = resolveColumnLayoutForWrite_(sheet, canonicalHeaders);
+  var totalCols = layout.outHeaders.length;
+  var headersChanged =
+    layout.prevLastRow === 0 || layout.outHeaders.length > (layout.existingRows[0] || []).length;
+  if (headersChanged) {
+    sheet.getRange(1, 1, 1, totalCols).setValues([layout.outHeaders]);
+  }
+  var physRow = [];
+  for (var z = 0; z < totalCols; z++) physRow.push('');
+  for (var i = 0; i < canonicalHeaders.length; i++) {
+    var pCol = layout.canonicalToPhys[canonicalHeaders[i]];
+    if (pCol !== undefined) {
+      physRow[pCol] = canonicalValues[i] !== undefined ? canonicalValues[i] : '';
+    }
+  }
+  sheet.appendRow(physRow);
+  tagSheetColumns_(sheet, layout.colsToTag);
 }
 
 function buildHeaderIndexMap_(headerRow) {
@@ -837,6 +1609,8 @@ function rowToMember_(row, index, headerRow) {
     initialFeePaidDate: gByHeader(['保険料／初回利用料払い込み'], 30),
     insuranceRegisteredDate: gByHeader(['保険登録'], 31),
     lineId: gByHeader(['LINE ID'], 32),
+    lineDisplayName: gByHeader(['LINE表示名', 'LINE名', 'LINEアカウント名'], -1),
+    lineUserId: gByHeader(['LINE_USER_ID', 'LINE User ID', 'LINEユーザーID', 'userId'], -1),
     soloAttendance: soloRaw.toLowerCase() === 'true' || soloRaw === 'はい' || soloRaw === '○',
     insuranceNotes: gByHeader(['保険備考'], 34),
     staffMemo: gByHeader(['メモ', '管理メモ'], 35),
@@ -900,6 +1674,8 @@ function memberToRow_(m) {
     m.initialFeePaidDate || '',
     m.insuranceRegisteredDate || '',
     m.lineId || '',
+    m.lineDisplayName || '',
+    m.lineUserId || '',
     m.soloAttendance ? 'TRUE' : 'FALSE',
     m.insuranceNotes || '',
     m.staffMemo || '',
@@ -1042,7 +1818,7 @@ function staffInternalToRow_(s) {
 }
 
 function readSchoolsFromMaster_(masterSs) {
-  var sheet = masterSs.getSheetByName('学校');
+  var sheet = findRoleSheet_(masterSs, 'school');
   if (!sheet) return [];
   var rows = readDisplayRows_(sheet);
   if (rows.length <= 1) return [];
@@ -1209,9 +1985,9 @@ function isLegacyDefaultTicketMasters_(list) {
 }
 
 function readTicketMastersFromMaster_(masterSs) {
-  var sheet = masterSs.getSheetByName('チケット') || masterSs.getSheetByName('チケットマスタ');
+  var sheet = findRoleSheet_(masterSs, 'ticketMaster');
   if (!sheet) {
-    sheet = ensureSheet_(masterSs, 'チケット', HEADERS.TICKET_MASTER, false);
+    sheet = resolveTicketMasterSheet_(masterSs);
     var seeded = DEFAULT_TICKET_MASTERS.map(function (t) {
       return Object.assign({}, t);
     });
@@ -1275,6 +2051,84 @@ function apiSaveTicketMaster_(data) {
     record.name + ' (' + record.usableCount + '回 / ' + record.validityRule + ' / ¥' + record.price + ')',
   );
   return { ok: true, ticketMaster: record };
+}
+
+function parseLineFriendRows_(rows) {
+  if (!rows || rows.length <= 1) return [];
+  var hMap = buildHeaderIndexMap_(rows[0] || HEADERS.LINE_FRIEND);
+  function pick(r, names, idxFallback) {
+    for (var i = 0; i < names.length; i++) {
+      if (hMap[names[i]] !== undefined) return String(r[hMap[names[i]]] || '').trim();
+    }
+    return idxFallback >= 0 ? String(r[idxFallback] || '').trim() : '';
+  }
+  return rows
+    .slice(1)
+    .filter(function (r) {
+      return r.some(function (c) {
+        return String(c || '').trim() !== '';
+      });
+    })
+    .map(function (r) {
+      return {
+        displayName: pick(r, ['表示名', 'LINE表示名', '名前', 'LINE名'], 0),
+        lineId: pick(r, ['LINE ID', 'LINEID'], 1),
+        lineUserId: pick(r, ['LINE_USER_ID', 'LINE User ID', 'LINEユーザーID', 'userId'], 2),
+      };
+    })
+    .filter(function (f) {
+      return Boolean(f.lineUserId || f.displayName);
+    });
+}
+
+function lineFriendToRow_(f) {
+  return [
+    String(f.displayName || '').trim(),
+    String(f.lineId || '').trim(),
+    String(f.lineUserId || '').trim(),
+  ];
+}
+
+function readLineFriendsFromMaster_(masterSs) {
+  var sheet = findRoleSheet_(masterSs, 'lineFriend');
+  if (!sheet) return [];
+  return parseLineFriendRows_(readDisplayRows_(sheet));
+}
+
+function upsertLineFriendToMaster_(userId, displayName) {
+  var cleanUserId = String(userId || '').trim();
+  if (!cleanUserId) return null;
+  var cleanDisplayName = String(displayName || '').trim();
+  var masterSs = SpreadsheetApp.openById(CONFIG.STAFF_SPREADSHEET_ID);
+  var sheet = resolveLineFriendSheet_(masterSs);
+  var list = parseLineFriendRows_(readDisplayRows_(sheet));
+  var existingIdx = -1;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].lineUserId === cleanUserId) {
+      existingIdx = i;
+      break;
+    }
+  }
+  if (existingIdx >= 0) {
+    var existing = list[existingIdx];
+    var nextDisplay = cleanDisplayName || existing.displayName;
+    if (nextDisplay === existing.displayName) return existing;
+    list[existingIdx] = {
+      displayName: nextDisplay,
+      lineId: existing.lineId || '',
+      lineUserId: cleanUserId,
+    };
+    writeAllRows_(sheet, [HEADERS.LINE_FRIEND].concat(list.map(lineFriendToRow_)));
+    return list[existingIdx];
+  }
+  var created = {
+    displayName: cleanDisplayName,
+    lineId: '',
+    lineUserId: cleanUserId,
+  };
+  list.push(created);
+  writeAllRows_(sheet, [HEADERS.LINE_FRIEND].concat(list.map(lineFriendToRow_)));
+  return created;
 }
 
 var FULL_TO_HALF_KANA_MAP_ = {
@@ -1460,9 +2314,91 @@ function attendanceToRow_(a) {
   ];
 }
 
+function normalizeContactMethod_(raw) {
+  var v = String(raw || '').trim();
+  if (v === 'LINE' || v === '電話' || v === '対面' || v === 'Instagram' || v === 'メール' || v === 'アプリ') return v;
+  var lower = v.toLowerCase();
+  if (lower === 'line' || v === 'ライン') return 'LINE';
+  if (lower === 'instagram' || lower === 'ig' || v === 'インスタ') return 'Instagram';
+  if (lower === 'mail' || lower === 'email' || v === 'eメール') return 'メール';
+  if (lower === 'tel' || lower === 'phone') return '電話';
+  if (lower === 'app' || v === 'アプリ') return 'アプリ';
+  return 'LINE';
+}
+
+function normalizeContactDirection_(raw, fallbackSenderName) {
+  var v = String(raw || '').trim();
+  if (v === '受信' || v === '発信') return v;
+  var lower = v.toLowerCase();
+  if (v === '着信' || v === '受取' || v === '受け' || lower === 'in' || lower === 'incoming' || lower === 'receive') {
+    return '受信';
+  }
+  if (v === '送信' || v === '送り' || lower === 'out' || lower === 'outgoing' || lower === 'send') {
+    return '発信';
+  }
+  return String(fallbackSenderName || '').trim() ? '受信' : '発信';
+}
+
+function parseContactRows_(rows) {
+  if (!rows || rows.length <= 1) return [];
+  var hMap = buildHeaderIndexMap_(rows[0] || HEADERS.CONTACT);
+  var hasDirectionCol =
+    hMap['受発信'] !== undefined ||
+    hMap['送受信'] !== undefined ||
+    hMap['区分'] !== undefined ||
+    hMap['方向'] !== undefined;
+  var dirOffset = hasDirectionCol ? 1 : 0;
+  function pick(r, names, idxFallback) {
+    for (var i = 0; i < names.length; i++) {
+      if (hMap[names[i]] !== undefined) return String(r[hMap[names[i]]] || '').trim();
+    }
+    return idxFallback >= 0 ? String(r[idxFallback] || '').trim() : '';
+  }
+  return rows
+    .slice(1)
+    .filter(function (r) {
+      return r.some(function (c) {
+        return String(c || '').trim() !== '';
+      });
+    })
+    .map(function (r, i) {
+      var senderName = pick(r, ['会話の相手', '連絡してきた人物名前', '連絡者', '送信者', '相手'], 4 + dirOffset);
+      var rawDirection = pick(r, ['受発信', '送受信', '区分', '方向'], hasDirectionCol ? 4 : -1);
+      return {
+        contactId: pick(r, ['連絡ID', 'ID'], 0) || 'CNT-' + (i + 1),
+        memberNo: formatMemberNo3Digit_(pick(r, ['会員番号'], 1)),
+        contactDateTime: pick(r, ['連絡日時', '日時', '日付'], 2),
+        method: normalizeContactMethod_(pick(r, ['連絡方法', '方法', '手段'], 3)),
+        direction: normalizeContactDirection_(rawDirection, senderName),
+        senderName: senderName,
+        staffName: pick(r, ['対応スタッフ', 'スタッフ', '担当者'], 5 + dirOffset),
+        content: pick(r, ['内容', '本文', 'メッセージ'], 6 + dirOffset),
+        memo: pick(r, ['メモ'], 7 + dirOffset),
+        deleted: parseBoolFlag_(pick(r, ['削除フラグ', '削除'], 8 + dirOffset)),
+      };
+    });
+}
+
+function contactToRow_(c) {
+  return [
+    c.contactId || '',
+    toSheetMemberNoCell_(c.memberNo || ''),
+    c.contactDateTime || '',
+    normalizeContactMethod_(c.method),
+    normalizeContactDirection_(c.direction, c.senderName),
+    c.senderName || '',
+    c.staffName || '',
+    c.content || '',
+    c.memo || '',
+    c.deleted ? 'TRUE' : 'FALSE',
+  ];
+}
+
 function rowToSchedule_(row, index, headerRow) {
   var hMap = buildHeaderIndexMap_(headerRow || HEADERS.SCHEDULE);
+  var hasMediaCol = hMap['メディア'] !== undefined;
   var hasAnnouncementCol = hMap['告知文'] !== undefined || hMap['告知リンクURL'] !== undefined;
+  var mediaOffset = hasMediaCol ? 1 : 0;
   function pick(names, idxFallback) {
     for (var i = 0; i < names.length; i++) {
       if (hMap[names[i]] !== undefined) return String(row[hMap[names[i]]] || '').trim();
@@ -1478,13 +2414,14 @@ function rowToSchedule_(row, index, headerRow) {
     participants: splitMulti_(pick(['参加者氏名'], 5)),
     waitlist: splitMulti_(pick(['待機者氏名'], 6)),
     staffNames: splitMulti_(pick(['スタッフ氏名'], 7)),
-    mediaFileIds: splitMulti_(pick(['メディア'], 8)),
-    announcementText: pick(['告知文'], hasAnnouncementCol ? 9 : -1),
-    announcementUrl: pick(['告知リンクURL', '告知URL'], hasAnnouncementCol ? 10 : -1),
-    memo: pick(['メモ'], hasAnnouncementCol ? 11 : 9),
-    calendarEventId: pick(['カレンダーID'], hasAnnouncementCol ? 12 : 10),
-    sortOrder: Number(pick(['表示順'], hasAnnouncementCol ? 13 : 11)) || index + 1,
-    deleted: parseBoolFlag_(pick(['削除フラグ', '削除'], hasAnnouncementCol ? 14 : 12)),
+    announcementText: pick(['告知文'], hasAnnouncementCol ? 8 + mediaOffset : -1),
+    announcementUrl: pick(['告知リンクURL', '告知URL'], hasAnnouncementCol ? 9 + mediaOffset : -1),
+    memo: pick(['メモ'], (hasAnnouncementCol ? 10 : 8) + mediaOffset),
+    calendarEventId: pick(['カレンダーID'], (hasAnnouncementCol ? 11 : 9) + mediaOffset),
+    sortOrder: Number(pick(['表示順'], (hasAnnouncementCol ? 12 : 10) + mediaOffset)) || index + 1,
+    deleted: parseBoolFlag_(
+      pick(['削除フラグ', '削除'], (hasAnnouncementCol ? 13 : 11) + mediaOffset),
+    ),
   };
 }
 
@@ -1498,7 +2435,6 @@ function scheduleToRow_(s) {
     (s.participants || []).join(', '),
     (s.waitlist || []).join(', '),
     (s.staffNames || []).join(', '),
-    (s.mediaFileIds || []).join(', '),
     s.announcementText || '',
     s.announcementUrl || '',
     s.memo || '',
@@ -1609,6 +2545,9 @@ function handleAppAction_(action, data) {
     case 'addAttendance':
     case 'saveAttendance':
       return jsonOut_(apiSaveAttendance_(data));
+    case 'addContact':
+    case 'saveContact':
+      return jsonOut_(apiSaveContact_(data));
     case 'setDeletedFlag':
       return jsonOut_(apiSetDeletedFlag_(data));
     case 'saveStaff':
@@ -1651,6 +2590,8 @@ function handleAppAction_(action, data) {
       return jsonOut_(apiImportFreeeDeposits_(data));
     case 'syncFreee':
       return jsonOut_(syncFreeeDepositsHourly());
+    case 'syncLineFriends':
+      return jsonOut_(apiSyncLineFriends_(data));
     default:
       return jsonOut_({ ok: false, error: '未対応のアクションです: ' + action });
   }
@@ -1662,19 +2603,18 @@ function apiGetSnapshot_() {
   var payments = [];
   var tickets = [];
   var attendances = [];
+  var contacts = [];
   var staff = [];
   var schools = [];
   var ticketMasters = [];
+  var lineFriends = [];
   var schedules = [];
   var sessionRecords = [];
   var logs = [];
 
   try {
     var masterSs = SpreadsheetApp.openById(CONFIG.STAFF_SPREADSHEET_ID);
-    var stSheet =
-      masterSs.getSheetByName('スタッフ') ||
-      masterSs.getSheetByName('スタッフマスタ') ||
-      masterSs.getSheetByName('スタッフ一覧');
+    var stSheet = findRoleSheet_(masterSs, 'staff');
     if (stSheet) {
       var stAll = readDisplayRows_(stSheet);
       var stHMap = buildHeaderIndexMap_(stAll[0] || HEADERS.STAFF);
@@ -1720,8 +2660,9 @@ function apiGetSnapshot_() {
 
     schools = readSchoolsFromMaster_(masterSs);
     ticketMasters = readTicketMastersFromMaster_(masterSs);
+    lineFriends = readLineFriendsFromMaster_(masterSs);
   } catch (err) {
-    warnings.push('マスタ（スタッフ・学校・チケット）の読み込みに失敗しました: ' + err.message);
+    warnings.push('マスタ（スタッフ・学校・チケット・LINE）の読み込みに失敗しました: ' + err.message);
   }
 
   try {
@@ -1736,11 +2677,8 @@ function apiGetSnapshot_() {
       headerMap['姓ふりがな'] === undefined ||
       headerMap['名ふりがな'] === undefined;
     var missingPasswordCol = headerMap['パスワード'] === undefined;
-    var hasDeprecatedColumns =
-      headerMap['お子さまの名前'] !== undefined ||
-      headerMap['ふりがな'] !== undefined ||
-      headerMap['ふりがな（せい）'] !== undefined ||
-      headerMap['ふりがな（めい）'] !== undefined;
+    var missingLineDisplayNameCol = headerMap['LINE表示名'] === undefined;
+    var missingLineUserIdCol = headerMap['LINE_USER_ID'] === undefined;
 
     var rawProfileDataRows = profileRows.slice(1).filter(function (r) {
       return r.some(function (c) {
@@ -1749,7 +2687,8 @@ function apiGetSnapshot_() {
     });
 
     var needsProfileMigration =
-      (missingSplitColumns || missingPasswordCol || hasDeprecatedColumns) && rawProfileDataRows.length > 0;
+      (missingSplitColumns || missingPasswordCol || missingLineDisplayNameCol || missingLineUserIdCol) &&
+      rawProfileDataRows.length > 0;
     var memberNoCol = headerMap['会員番号'] !== undefined ? headerMap['会員番号'] : 0;
     var familyCol = headerMap['家族'] !== undefined ? headerMap['家族'] : headerMap['家族会員'];
 
@@ -1805,10 +2744,7 @@ function apiGetSnapshot_() {
       return a.sortOrder - b.sortOrder;
     });
 
-    var paySheet = findOptionalSheetByAliases_(mSs, PAYMENT_SHEET_NAME, PAYMENT_SHEET_LEGACY_NAMES);
-    if (paySheet && paySheet.getName() !== PAYMENT_SHEET_NAME) {
-      paySheet = resolvePaymentSheet_(mSs);
-    }
+    var paySheet = findRoleSheet_(mSs, 'payment');
     if (paySheet) {
       var payRows = readDisplayRows_(paySheet);
       var payHMap = buildHeaderIndexMap_(payRows[0] || HEADERS.PAYMENT);
@@ -1831,10 +2767,7 @@ function apiGetSnapshot_() {
       }
     }
 
-    var tktSheet = findOptionalSheetByAliases_(mSs, TICKET_SHEET_NAME, TICKET_SHEET_LEGACY_NAMES);
-    if (tktSheet && tktSheet.getName() !== TICKET_SHEET_NAME) {
-      tktSheet = resolveTicketSheet_(mSs);
-    }
+    var tktSheet = findRoleSheet_(mSs, 'ticket');
     if (tktSheet) {
       var tktRows = readDisplayRows_(tktSheet);
       var tktHMap = buildHeaderIndexMap_(tktRows[0] || HEADERS.TICKET);
@@ -1853,7 +2786,7 @@ function apiGetSnapshot_() {
       }
     }
 
-    var attSheet = mSs.getSheetByName('参加履歴');
+    var attSheet = findRoleSheet_(mSs, 'attendance');
     if (attSheet) {
       var attRows = readDisplayRows_(attSheet);
       var attHMap = buildHeaderIndexMap_(attRows[0] || HEADERS.ATTENDANCE);
@@ -1868,6 +2801,25 @@ function apiGetSnapshot_() {
           writeAllRows_(attSheet, [HEADERS.ATTENDANCE].concat(attendances.map(attendanceToRow_)));
         } catch (amErr) {
           Logger.log('Attendance memberNo migration skipped: ' + amErr);
+        }
+      }
+    }
+
+    var contactSheet = resolveContactSheet_(mSs);
+    if (contactSheet) {
+      var contactRows = readDisplayRows_(contactSheet);
+      var contactHMap = buildHeaderIndexMap_(contactRows[0] || HEADERS.CONTACT);
+      var contactNoCol = contactHMap['会員番号'] !== undefined ? contactHMap['会員番号'] : 1;
+      var contactNeedsMig = contactRows.slice(1).some(function (r) {
+        var raw = String(r[contactNoCol] || '').trim();
+        return Boolean(raw && raw !== formatMemberNo3Digit_(raw));
+      });
+      contacts = parseContactRows_(contactRows);
+      if (contactNeedsMig && contacts.length > 0) {
+        try {
+          writeAllRows_(contactSheet, [HEADERS.CONTACT].concat(contacts.map(contactToRow_)));
+        } catch (cmErr) {
+          Logger.log('Contact memberNo migration skipped: ' + cmErr);
         }
       }
     }
@@ -1919,19 +2871,27 @@ function apiGetSnapshot_() {
 
   try {
     var lgSs = SpreadsheetApp.openById(CONFIG.LOG_SPREADSHEET_ID);
-    var lgSheet = lgSs.getSheetByName('操作変更履歴') || lgSs.getSheets()[0];
-    logs = readDisplayRows_(lgSheet)
+    var lgSheet = findRoleSheet_(lgSs, 'log') || lgSs.getSheets()[0];
+    var lgAll = lgSheet ? readDisplayRows_(lgSheet) : [];
+    var lgHMap = buildHeaderIndexMap_(lgAll[0] || HEADERS.LOG);
+    var lgPick = function (r, names, fallbackIdx) {
+      for (var i = 0; i < names.length; i++) {
+        if (lgHMap[names[i]] !== undefined) return String(r[lgHMap[names[i]]] || '');
+      }
+      return String(r[fallbackIdx] || '');
+    };
+    logs = lgAll
       .slice(1)
       .filter(function (r) {
         return r.some(Boolean);
       })
       .map(function (r) {
         return {
-          timestamp: String(r[0] || ''),
-          actor: String(r[1] || ''),
-          category: String(r[2] || ''),
-          action: String(r[3] || ''),
-          detail: String(r[4] || ''),
+          timestamp: lgPick(r, ['日時', 'タイムスタンプ'], 0),
+          actor: lgPick(r, ['操作者'], 1),
+          category: lgPick(r, ['カテゴリ'], 2),
+          action: lgPick(r, ['操作'], 3),
+          detail: lgPick(r, ['詳細'], 4),
         };
       })
       .reverse()
@@ -1946,9 +2906,11 @@ function apiGetSnapshot_() {
     payments: payments,
     tickets: tickets,
     attendances: attendances,
+    contacts: contacts,
     staff: staff,
     schools: schools,
     ticketMasters: ticketMasters,
+    lineFriends: lineFriends,
     schedules: schedules,
     sessionRecords: sessionRecords,
     logs: logs,
@@ -1958,12 +2920,13 @@ function apiGetSnapshot_() {
   };
 }
 
-function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetName) {
+function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetIdOrName) {
   var summary = {
     familyMembers: Number(familyCount || 0),
     payments: 0,
     tickets: 0,
     attendances: 0,
+    contacts: 0,
     staff: 0,
     otherSheets: 0,
   };
@@ -1971,15 +2934,22 @@ function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetName)
   var newFmt = formatMemberNo3Digit_(newNo);
   if (!oldFmt || !newFmt || normalizeMemberNoMatch_(oldFmt, newFmt)) return summary;
 
-  var processedSheetNames = {};
-  if (memberSheetName) processedSheetNames[memberSheetName] = true;
+  var processedSheetIds = {};
+  if (memberSheetIdOrName !== undefined && memberSheetIdOrName !== null && memberSheetIdOrName !== '') {
+    processedSheetIds[String(memberSheetIdOrName)] = true;
+  }
 
-  var paymentCandidates = [PAYMENT_SHEET_NAME].concat(PAYMENT_SHEET_LEGACY_NAMES);
-  paymentCandidates.forEach(function (sheetName) {
-    if (processedSheetNames[sheetName]) return;
-    var paySheet = mSs.getSheetByName(sheetName);
-    if (!paySheet) return;
-    processedSheetNames[sheetName] = true;
+  var markProcessed = function (sh) {
+    processedSheetIds[String(sh.getSheetId())] = true;
+    processedSheetIds[sh.getName()] = true;
+  };
+  var isProcessed = function (sh) {
+    return Boolean(processedSheetIds[String(sh.getSheetId())] || processedSheetIds[sh.getName()]);
+  };
+
+  var processPaymentSheet = function (paySheet) {
+    if (!paySheet || isProcessed(paySheet)) return;
+    markProcessed(paySheet);
     var pays = parsePaymentRows_(readDisplayRows_(paySheet));
     var payChanged = false;
     pays.forEach(function (p) {
@@ -1992,14 +2962,15 @@ function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetName)
     if (payChanged) {
       writeAllRows_(paySheet, [HEADERS.PAYMENT].concat(pays.map(paymentToRow_)));
     }
+  };
+  processPaymentSheet(findRoleSheet_(mSs, 'payment'));
+  [PAYMENT_SHEET_NAME].concat(PAYMENT_SHEET_LEGACY_NAMES).forEach(function (sheetName) {
+    processPaymentSheet(mSs.getSheetByName(sheetName));
   });
 
-  var ticketCandidates = [TICKET_SHEET_NAME].concat(TICKET_SHEET_LEGACY_NAMES);
-  ticketCandidates.forEach(function (sheetName) {
-    if (processedSheetNames[sheetName]) return;
-    var tktSheet = mSs.getSheetByName(sheetName);
-    if (!tktSheet) return;
-    processedSheetNames[sheetName] = true;
+  var processTicketSheet = function (tktSheet) {
+    if (!tktSheet || isProcessed(tktSheet)) return;
+    markProcessed(tktSheet);
     var tkts = parseTicketRows_(readDisplayRows_(tktSheet));
     var tktChanged = false;
     tkts.forEach(function (t) {
@@ -2012,13 +2983,15 @@ function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetName)
     if (tktChanged) {
       writeAllRows_(tktSheet, [HEADERS.TICKET].concat(tkts.map(ticketToRow_)));
     }
+  };
+  processTicketSheet(findRoleSheet_(mSs, 'ticket'));
+  [TICKET_SHEET_NAME].concat(TICKET_SHEET_LEGACY_NAMES).forEach(function (sheetName) {
+    processTicketSheet(mSs.getSheetByName(sheetName));
   });
 
-  ['参加履歴', '出席履歴'].forEach(function (sheetName) {
-    if (processedSheetNames[sheetName]) return;
-    var attSheet = mSs.getSheetByName(sheetName);
-    if (!attSheet) return;
-    processedSheetNames[sheetName] = true;
+  var processAttendanceSheet = function (attSheet) {
+    if (!attSheet || isProcessed(attSheet)) return;
+    markProcessed(attSheet);
     var atts = parseAttendanceRows_(readDisplayRows_(attSheet));
     var attChanged = false;
     atts.forEach(function (a) {
@@ -2031,14 +3004,38 @@ function cascadeMemberNoChange_(mSs, oldNo, newNo, familyCount, memberSheetName)
     if (attChanged) {
       writeAllRows_(attSheet, [HEADERS.ATTENDANCE].concat(atts.map(attendanceToRow_)));
     }
+  };
+  processAttendanceSheet(findRoleSheet_(mSs, 'attendance'));
+  ['参加履歴', '出席履歴'].forEach(function (sheetName) {
+    processAttendanceSheet(mSs.getSheetByName(sheetName));
   });
 
-  // Safety net: cascade any remaining tab in member spreadsheet that has a 「会員番号」 column
+  var processContactSheet = function (cSheet) {
+    if (!cSheet || isProcessed(cSheet)) return;
+    markProcessed(cSheet);
+    var list = parseContactRows_(readDisplayRows_(cSheet));
+    var cChanged = false;
+    list.forEach(function (c) {
+      if (normalizeMemberNoMatch_(c.memberNo, oldFmt)) {
+        c.memberNo = newFmt;
+        cChanged = true;
+        summary.contacts += 1;
+      }
+    });
+    if (cChanged) {
+      writeAllRows_(cSheet, [HEADERS.CONTACT].concat(list.map(contactToRow_)));
+    }
+  };
+  processContactSheet(findRoleSheet_(mSs, 'contact'));
+  [CONTACT_SHEET_NAME].concat(CONTACT_SHEET_LEGACY_NAMES).forEach(function (sheetName) {
+    processContactSheet(mSs.getSheetByName(sheetName));
+  });
+
+  // Safety net: cascade any remaining tab in member spreadsheet that has a 「会員番号」 column (by metadata or header)
   try {
     var allMemberSheets = mSs.getSheets();
     allMemberSheets.forEach(function (otherSheet) {
-      var sName = otherSheet.getName();
-      if (processedSheetNames[sName]) return;
+      if (isProcessed(otherSheet)) return;
       var rawRows = readDisplayRows_(otherSheet);
       if (!rawRows || rawRows.length <= 1) return;
       var hMap = buildHeaderIndexMap_(rawRows[0] || []);
@@ -2212,6 +3209,9 @@ function apiSaveMember_(data) {
     pickup1Phone: normalizePhone_(member.pickup1Phone || ''),
     pickup2Phone: normalizePhone_(member.pickup2Phone || ''),
     initialFormSubmittedDate: formatDateTimeJst_(member.initialFormSubmittedDate || ''),
+    lineId: String(member.lineId || '').trim(),
+    lineDisplayName: String(member.lineDisplayName || '').trim(),
+    lineUserId: String(member.lineUserId || '').trim(),
     familyMemberNos: nextFamilyNos,
     storedPassword: nextStoredPw,
     hasPassword: Boolean(nextStoredPw),
@@ -2234,7 +3234,7 @@ function apiSaveMember_(data) {
 
   var cascadeSummary = null;
   if (memberNoChanged) {
-    cascadeSummary = cascadeMemberNoChange_(ss, oldNoBeforeChange, assignedNo, familyUpdatedCount, sheet.getName());
+    cascadeSummary = cascadeMemberNoChange_(ss, oldNoBeforeChange, assignedNo, familyUpdatedCount, sheet.getSheetId());
   }
 
   var cascadeLogSuffix = '';
@@ -2244,6 +3244,7 @@ function apiSaveMember_(data) {
     if (cascadeSummary.payments > 0) parts.push('入金:' + cascadeSummary.payments);
     if (cascadeSummary.tickets > 0) parts.push('チケット:' + cascadeSummary.tickets);
     if (cascadeSummary.attendances > 0) parts.push('参加:' + cascadeSummary.attendances);
+    if (cascadeSummary.contacts > 0) parts.push('連絡:' + cascadeSummary.contacts);
     if (cascadeSummary.staff > 0) parts.push('スタッフ:' + cascadeSummary.staff);
     if (cascadeSummary.otherSheets > 0) parts.push('その他:' + cascadeSummary.otherSheets);
     if (parts.length > 0) cascadeLogSuffix = '（連動更新: ' + parts.join(' / ') + '）';
@@ -2452,6 +3453,93 @@ function apiSaveAttendance_(data) {
   return { ok: true, attendanceId: attendanceId };
 }
 
+function apiSaveContact_(data) {
+  var ss = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+  var sheet = resolveContactSheet_(ss);
+  var list = parseContactRows_(readDisplayRows_(sheet));
+  var cleanId = String(data.contactId || '').trim();
+  var existingIdx = -1;
+  if (cleanId) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].contactId === cleanId) {
+        existingIdx = i;
+        break;
+      }
+    }
+  }
+  var contactId = existingIdx >= 0 ? list[existingIdx].contactId : cleanId || 'CNT-' + Date.now();
+  var cleanSenderName = String(data.senderName || '').trim();
+  var record = {
+    contactId: contactId,
+    memberNo: formatMemberNo3Digit_(data.memberNo || ''),
+    contactDateTime:
+      String(data.contactDateTime || '').trim() ||
+      Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'),
+    method: normalizeContactMethod_(data.method),
+    direction: normalizeContactDirection_(data.direction, cleanSenderName),
+    senderName: cleanSenderName,
+    staffName: String(data.staffName || '').trim(),
+    content: String(data.content || '').trim(),
+    memo: String(data.memo || '').trim(),
+    deleted: existingIdx >= 0 ? Boolean(list[existingIdx].deleted) : false,
+  };
+  var shouldSendToLine =
+    Boolean(data.sendToLine) &&
+    existingIdx < 0 &&
+    record.method === 'LINE' &&
+    record.direction === '発信';
+  var lineSent = false;
+
+  if (shouldSendToLine) {
+    var profileSheet = resolveMemberSheet_(ss);
+    var pRows = readDisplayRows_(profileSheet);
+    var pHeaders = pRows[0] || [];
+    var targetLineUserId = '';
+    for (var mIdx = 1; mIdx < pRows.length; mIdx++) {
+      if (!pRows[mIdx].some(function (c) { return String(c || '').trim() !== ''; })) continue;
+      var m = rowToMember_(pRows[mIdx], mIdx - 1, pHeaders);
+      if (!m.deleted && normalizeMemberNoMatch_(m.memberNo, record.memberNo)) {
+        targetLineUserId = String(m.lineUserId || '').trim();
+        break;
+      }
+    }
+    if (!isValidLineUserId_(targetLineUserId)) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          'この会員には有効な LINE_USER_ID が登録されていません。会員一覧で LINE_USER_ID を設定してから送信してください。',
+      };
+    }
+    var pushRes = pushLineMessage_(targetLineUserId, record.content);
+    if (!pushRes.ok) {
+      return pushRes;
+    }
+    lineSent = true;
+  }
+
+  if (existingIdx >= 0) {
+    list[existingIdx] = record;
+  } else {
+    list.push(record);
+  }
+  writeAllRows_(sheet, [HEADERS.CONTACT].concat(list.map(contactToRow_)));
+  writeLog(
+    data.actor || 'スタッフ',
+    '連絡一覧',
+    existingIdx >= 0 ? '連絡更新' : lineSent ? '連絡追加（LINE送信）' : '連絡追加',
+    record.memberNo +
+      ' (' +
+      record.method +
+      '/' +
+      record.direction +
+      (lineSent ? '・LINE送信済' : '') +
+      ') ' +
+      record.contactDateTime,
+  );
+  return { ok: true, contactId: contactId, contact: record, lineSent: lineSent };
+}
+
 function apiSetDeletedFlag_(data) {
   var entity = String(data.entity || '').trim();
   var id = String(data.id || '').trim();
@@ -2537,6 +3625,24 @@ function apiSetDeletedFlag_(data) {
     atts[aIdx].deleted = deleted;
     writeAllRows_(aSheet, [HEADERS.ATTENDANCE].concat(atts.map(attendanceToRow_)));
     writeLog(actor, '参加履歴', actionLabel, atts[aIdx].attendanceId + ' (' + atts[aIdx].memberNo + ')');
+    return { ok: true, entity: entity, id: id, deleted: deleted };
+  }
+
+  if (entity === 'contact') {
+    var cSs = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+    var cSheet = resolveContactSheet_(cSs);
+    var contactList = parseContactRows_(readDisplayRows_(cSheet));
+    var cIdx = -1;
+    for (var c = 0; c < contactList.length; c++) {
+      if (contactList[c].contactId === id) {
+        cIdx = c;
+        break;
+      }
+    }
+    if (cIdx < 0) return { ok: false, status: 404, error: '対象の連絡記録が見つかりません' };
+    contactList[cIdx].deleted = deleted;
+    writeAllRows_(cSheet, [HEADERS.CONTACT].concat(contactList.map(contactToRow_)));
+    writeLog(actor, '連絡一覧', actionLabel, contactList[cIdx].contactId + ' (' + contactList[cIdx].memberNo + ')');
     return { ok: true, entity: entity, id: id, deleted: deleted };
   }
 
@@ -2735,13 +3841,12 @@ function normalizeHalfWidthId_(raw) {
 }
 
 function resolveStaffSheet_(ss) {
-  var sheet =
-    ss.getSheetByName('スタッフ') ||
-    ss.getSheetByName('スタッフマスタ') ||
-    ss.getSheetByName('スタッフ一覧');
+  var sheet = findRoleSheet_(ss, 'staff');
   if (sheet) return sheet;
   var all = ss.getSheets();
   for (var i = 0; i < all.length; i++) {
+    var r = getSheetRoleMeta_(all[i]);
+    if (r && r !== 'staff') continue;
     var n = all[i].getName();
     if (n !== '学校' && n !== 'チケット' && n !== 'チケットマスタ') return all[i];
   }
@@ -3119,8 +4224,15 @@ function apiReserveSchedule_(data) {
     tickets[activeIdx].usedDates = (tickets[activeIdx].usedDates || []).concat([target.date]);
     writeAllRows_(ticketSheet, [HEADERS.TICKET].concat(tickets.map(ticketToRow_)));
 
-    var attSheet = ensureSheet_(mSs, '参加履歴', HEADERS.ATTENDANCE, false);
-    attSheet.appendRow(['ATT-' + Date.now(), toSheetMemberNoCell_(normalizedMemberNo), target.date, data.childName, 'アプリ予約', 'FALSE']);
+    var attSheet = resolveAttendanceSheet_(mSs);
+    appendCanonicalRow_(attSheet, HEADERS.ATTENDANCE, [
+      'ATT-' + Date.now(),
+      toSheetMemberNoCell_(normalizedMemberNo),
+      target.date,
+      data.childName,
+      'アプリ予約',
+      'FALSE',
+    ]);
   } else if (target.waitlist.length < target.waitlistCapacity) {
     outcome = 'waitlist';
     target.waitlist.push(data.childName);
@@ -3190,7 +4302,7 @@ function apiPreviewForms_() {
   } catch (formErr) {
     try {
       var respSs = SpreadsheetApp.openById(CONFIG.FORM_ID);
-      var respSheet = respSs.getSheets()[0];
+      var respSheet = findFormResponseSheet_(respSs);
       var rows = readDisplayRows_(respSheet);
       var headers = rows[0] || [];
       rows.slice(1).forEach(function (row) {
@@ -3552,7 +4664,7 @@ function apiSyncForms_(data) {
   } catch (formErr) {
     try {
       var respSs = SpreadsheetApp.openById(CONFIG.FORM_ID);
-      var respSheet = respSs.getSheets()[0];
+      var respSheet = findFormResponseSheet_(respSs);
       var rows = readDisplayRows_(respSheet);
       var headers = rows[0] || [];
       rows.slice(1).forEach(function (row) {
@@ -3781,17 +4893,37 @@ function getDriveFolderId_(folderKey) {
   return CONFIG.DRIVE_SESSION_FOLDER_ID;
 }
 
+function findFormResponseSheet_(respSs) {
+  var sheets = respSs.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    if (sh.getLastRow() === 0) continue;
+    var hRow = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getDisplayValues()[0] || [];
+    for (var j = 0; j < hRow.length; j++) {
+      var h = String(hRow[j] || '').trim();
+      if (h === 'タイムスタンプ' || h === 'Timestamp' || h.indexOf('お子さま') >= 0) {
+        return sh;
+      }
+    }
+  }
+  return sheets.length > 0 ? sheets[0] : null;
+}
+
 function readMediaTagMap_() {
   var map = {};
   try {
     var bSs = SpreadsheetApp.openById(CONFIG.BOOKING_SPREADSHEET_ID);
-    var sheet = bSs.getSheetByName('メディアタグ');
+    var sheet = findRoleSheet_(bSs, 'mediaTag');
     if (!sheet) return map;
-    var rows = readDisplayRows_(sheet).slice(1);
+    var allRows = readDisplayRows_(sheet);
+    var hMap = buildHeaderIndexMap_(allRows[0] || HEADERS.MEDIA_TAG);
+    var idCol = hMap['ファイルID'] !== undefined ? hMap['ファイルID'] : 0;
+    var tagCol = hMap['タグ'] !== undefined ? hMap['タグ'] : 1;
+    var rows = allRows.slice(1);
     for (var i = 0; i < rows.length; i++) {
-      var fid = String(rows[i][0] || '').trim();
+      var fid = String(rows[i][idCol] || '').trim();
       if (!fid) continue;
-      var tags = String(rows[i][1] || '')
+      var tags = String(rows[i][tagCol] || '')
         .split(/[,、]/)
         .map(function (t) {
           return t.trim();
@@ -3807,15 +4939,20 @@ function readMediaTagMap_() {
 
 function writeMediaTagsBulk_(updates, actor) {
   var bSs = SpreadsheetApp.openById(CONFIG.BOOKING_SPREADSHEET_ID);
-  var sheet = ensureSheet_(bSs, 'メディアタグ', HEADERS.MEDIA_TAG, false);
-  var existingRows = readDisplayRows_(sheet).slice(1);
+  var sheet = resolveMediaTagSheet_(bSs);
+  var allRows = readDisplayRows_(sheet);
+  var hMap = buildHeaderIndexMap_(allRows[0] || HEADERS.MEDIA_TAG);
+  var idCol = hMap['ファイルID'] !== undefined ? hMap['ファイルID'] : 0;
+  var tagCol = hMap['タグ'] !== undefined ? hMap['タグ'] : 1;
+  var updCol = hMap['更新日時'] !== undefined ? hMap['更新日時'] : 2;
+  var existingRows = allRows.slice(1);
   var map = {};
   for (var i = 0; i < existingRows.length; i++) {
-    var fid = String(existingRows[i][0] || '').trim();
+    var fid = String(existingRows[i][idCol] || '').trim();
     if (!fid) continue;
     map[fid] = {
-      tags: String(existingRows[i][1] || '').trim(),
-      updatedAt: String(existingRows[i][2] || '').trim(),
+      tags: String(existingRows[i][tagCol] || '').trim(),
+      updatedAt: String(existingRows[i][updCol] || '').trim(),
     };
   }
   var nowStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
@@ -3863,31 +5000,81 @@ function apiDriveUpdateTags_(data) {
 function apiDriveList_(data) {
   var folderKey = data.folder || 'session';
   var folderId = getDriveFolderId_(folderKey);
-  var folder = DriveApp.getFolderById(folderId);
+  var rootFolder = DriveApp.getFolderById(folderId);
   var tagMap = readMediaTagMap_();
-  var files = folder.getFiles();
   var items = [];
-  while (files.hasNext()) {
-    var f = files.next();
-    if (f.isTrashed()) continue;
-    var mime = f.getMimeType() || '';
-    if (mime.indexOf('image/') !== 0 && mime.indexOf('video/') !== 0) continue;
-    var fid = f.getId();
-    items.push({
-      id: fid,
-      name: f.getName(),
-      mimeType: mime,
-      modifiedTime: f.getLastUpdated().toISOString(),
-      size: String(f.getSize()),
-      folder: folderKey,
-      isVideo: mime.indexOf('video/') === 0,
-      tags: tagMap[fid] || [],
-    });
+  var seenFiles = {};
+  var visitedFolders = {};
+  var MAX_DEPTH = 10;
+  var MAX_FOLDERS = 250;
+  var MAX_ITEMS = 1000;
+
+  var queue = [{ folder: rootFolder, depth: 0, path: '' }];
+  visitedFolders[rootFolder.getId()] = true;
+  var scannedFolders = 0;
+
+  while (queue.length > 0 && scannedFolders < MAX_FOLDERS && items.length < MAX_ITEMS) {
+    var current = queue.shift();
+    scannedFolders++;
+    var curFolder = current.folder;
+
+    var files = curFolder.getFiles();
+    while (files.hasNext() && items.length < MAX_ITEMS) {
+      var f = files.next();
+      if (f.isTrashed()) continue;
+      var targetFile = f;
+      var mime = f.getMimeType() || '';
+      if (mime === 'application/vnd.google-apps.shortcut') {
+        try {
+          var targetId = f.getTargetId && f.getTargetId();
+          var targetMime = (f.getTargetMimeType && f.getTargetMimeType()) || '';
+          if (targetId && (targetMime.indexOf('image/') === 0 || targetMime.indexOf('video/') === 0)) {
+            targetFile = DriveApp.getFileById(targetId);
+            if (targetFile.isTrashed()) continue;
+            mime = targetFile.getMimeType() || targetMime;
+          } else {
+            continue;
+          }
+        } catch (_shortcutErr) {
+          continue;
+        }
+      }
+      if (mime.indexOf('image/') !== 0 && mime.indexOf('video/') !== 0) continue;
+      var fid = targetFile.getId();
+      if (seenFiles[fid]) continue;
+      seenFiles[fid] = true;
+      var entry = {
+        id: fid,
+        name: targetFile.getName(),
+        mimeType: mime,
+        modifiedTime: targetFile.getLastUpdated().toISOString(),
+        size: String(targetFile.getSize()),
+        folder: folderKey,
+        isVideo: mime.indexOf('video/') === 0,
+        tags: tagMap[fid] || [],
+      };
+      if (current.path) entry.folderPath = current.path;
+      items.push(entry);
+    }
+
+    if (current.depth < MAX_DEPTH && scannedFolders + queue.length < MAX_FOLDERS) {
+      var subFolders = curFolder.getFolders();
+      while (subFolders.hasNext() && scannedFolders + queue.length < MAX_FOLDERS) {
+        var sub = subFolders.next();
+        if (sub.isTrashed()) continue;
+        var subId = sub.getId();
+        if (visitedFolders[subId]) continue;
+        visitedFolders[subId] = true;
+        var subPath = current.path ? current.path + '/' + sub.getName() : sub.getName();
+        queue.push({ folder: sub, depth: current.depth + 1, path: subPath });
+      }
+    }
   }
+
   items.sort(function (a, b) {
     return b.modifiedTime.localeCompare(a.modifiedTime);
   });
-  return { ok: true, items: items.slice(0, 120) };
+  return { ok: true, items: items.slice(0, MAX_ITEMS) };
 }
 
 function apiDriveUpload_(data) {
@@ -3936,6 +5123,12 @@ function apiDriveUpload_(data) {
 
 function apiDriveGetFile_(data) {
   var file = DriveApp.getFileById(String(data.fileId || ''));
+  if (file.getMimeType() === 'application/vnd.google-apps.shortcut') {
+    try {
+      var targetId = file.getTargetId && file.getTargetId();
+      if (targetId) file = DriveApp.getFileById(targetId);
+    } catch (_e) {}
+  }
   var wantThumb = String(data.size || '') === 'thumb';
   if (wantThumb) {
     try {
@@ -4518,7 +5711,7 @@ function apiImportFreeeDeposits_(data) {
       ? 'freee選択取込 ' + txnKey
       : 'freee選択取込（会員未紐づけ） ' + txnKey;
 
-    paymentSheet.appendRow([
+    appendCanonicalRow_(paymentSheet, HEADERS.PAYMENT, [
       recordId,
       memberNoCell,
       txDate,
@@ -4617,7 +5810,7 @@ function syncFreeeDepositsHourly() {
       ? 'freee自動取込 ' + txnKey
       : 'freee自動取込（会員未紐づけ） ' + txnKey;
 
-    paymentSheet.appendRow([
+    appendCanonicalRow_(paymentSheet, HEADERS.PAYMENT, [
       recordId,
       memberNoCell,
       txDate,
@@ -4780,43 +5973,312 @@ function findMemberByPayerName_(profiles, existingPayments, description) {
 }
 
 /**
- * 4. 公式LINE Webhook処理
+ * 4. 公式LINE Webhook処理 & 友だち一覧同期
+ * - 友だち追加(follow)・メッセージ受信(message)時に、マスタファイルの「LINE」シートへ表示名・LINE_USER_IDを自動記録します。
+ * - 会員名簿の「LINE_USER_ID」と一致する会員からメッセージを受信したら、「連絡一覧」にも自動記録します。
+ * - 自動返信は LINE_EXACT_REPLIES_ に完全一致するテキストにのみ行います（それ以外のメッセージには返信しません）。
  */
+var LINE_EXACT_REPLIES_ = {
+  'テスト発信': 'テスト受信',
+};
+
+function isValidLineUserId_(userId) {
+  return /^U[0-9a-fA-F]{10,64}$/.test(String(userId || '').trim());
+}
+
+function fetchLineProfile_(userId, token) {
+  var cleanId = String(userId || '').trim();
+  if (!token || !isValidLineUserId_(cleanId)) return null;
+  try {
+    var resp = UrlFetchApp.fetch(
+      'https://api.line.me/v2/bot/profile/' + encodeURIComponent(cleanId),
+      {
+        method: 'get',
+        headers: { Authorization: 'Bearer ' + token },
+        muteHttpExceptions: true,
+      },
+    );
+    if (resp.getResponseCode() !== 200) return null;
+    var parsed = JSON.parse(resp.getContentText() || '{}');
+    return {
+      userId: cleanId,
+      displayName: String(parsed.displayName || '').trim(),
+    };
+  } catch (err) {
+    Logger.log('fetchLineProfile_ failed: ' + err);
+    return null;
+  }
+}
+
+function formatLineEventMessageContent_(message) {
+  if (!message) return '';
+  var t = String(message.type || '');
+  if (t === 'text') return String(message.text || '').trim();
+  if (t === 'image') return '[画像]';
+  if (t === 'video') return '[動画]';
+  if (t === 'audio') return '[音声]';
+  if (t === 'sticker') return '[スタンプ]';
+  if (t === 'file') {
+    var fn = String(message.fileName || '').trim();
+    return fn ? '[ファイル: ' + fn + ']' : '[ファイル]';
+  }
+  if (t === 'location') {
+    var loc = String(message.title || message.address || '').trim();
+    return loc ? '[位置情報: ' + loc + ']' : '[位置情報]';
+  }
+  return '[' + (t || 'メッセージ') + ']';
+}
+
+function findMembersByLineUserId_(lineUserId) {
+  var targetId = String(lineUserId || '').trim();
+  if (!targetId) return [];
+  var ss = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+  var sheet = resolveMemberSheet_(ss);
+  var rows = readDisplayRows_(sheet);
+  if (!rows || rows.length <= 1) return [];
+  var headers = rows[0] || [];
+  var matched = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (!rows[i].some(function (c) { return String(c || '').trim() !== ''; })) continue;
+    var m = rowToMember_(rows[i], i - 1, headers);
+    if (!m.deleted && m.lineUserId && m.lineUserId === targetId) {
+      matched.push(m);
+    }
+  }
+  return matched;
+}
+
+function recordIncomingLineMessageToContacts_(members, ev, profileDisplayName) {
+  if (!members || members.length === 0 || !ev || !ev.message) return 0;
+  var content = formatLineEventMessageContent_(ev.message);
+  if (!content) return 0;
+
+  var tsMs = Number(ev.timestamp || 0);
+  var dt = tsMs > 0 ? new Date(tsMs) : new Date();
+  var contactDateTime = Utilities.formatDate(dt, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+  var msgId = String(ev.message.id || '').trim() || String(dt.getTime());
+
+  var ss = SpreadsheetApp.openById(CONFIG.MEMBER_SPREADSHEET_ID);
+  var sheet = resolveContactSheet_(ss);
+  var list = parseContactRows_(readDisplayRows_(sheet));
+  var existingIds = {};
+  for (var e = 0; e < list.length; e++) {
+    existingIds[list[e].contactId] = true;
+  }
+
+  var added = 0;
+  for (var i = 0; i < members.length; i++) {
+    var m = members[i];
+    var contactId =
+      members.length === 1
+        ? 'LINE-' + msgId
+        : 'LINE-' + msgId + '-' + formatMemberNo3Digit_(m.memberNo);
+    if (existingIds[contactId]) continue;
+    var senderName =
+      String(profileDisplayName || '').trim() ||
+      String(m.lineDisplayName || '').trim() ||
+      String(m.guardianName || '').trim() ||
+      String(m.childName || '').trim() ||
+      'LINEユーザー';
+    var record = {
+      contactId: contactId,
+      memberNo: formatMemberNo3Digit_(m.memberNo),
+      contactDateTime: contactDateTime,
+      method: 'LINE',
+      direction: '受信',
+      senderName: senderName,
+      staffName: '',
+      content: content,
+      memo: '',
+      deleted: false,
+    };
+    list.push(record);
+    existingIds[contactId] = true;
+    added += 1;
+  }
+
+  if (added > 0) {
+    writeAllRows_(sheet, [HEADERS.CONTACT].concat(list.map(contactToRow_)));
+  }
+  return added;
+}
+
+/**
+ * 公式LINEの友だち一覧を取得し、マスタファイルの「LINE」シートタブへ書き出します。
+ * GASエディタから直接実行することも、アプリの設定画面から実行することもできます。
+ * （※一括取得APIは認証済/プレミアムアカウント限定のため、未認証アカウントの場合はWebhook受信時に自動追記されます）
+ */
+function syncLineFriendsToMasterSheet() {
+  return apiSyncLineFriends_({ actor: 'GAS手動実行' });
+}
+
+function apiSyncLineFriends_(data) {
+  var actor = (data && data.actor) || 'スタッフ';
+  var token = PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_ACCESS_TOKEN');
+  if (!token) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'スクリプトプロパティに LINE_CHANNEL_ACCESS_TOKEN が未設定です',
+    };
+  }
+
+  var masterSs = SpreadsheetApp.openById(CONFIG.STAFF_SPREADSHEET_ID);
+  var sheet = resolveLineFriendSheet_(masterSs);
+  var existingList = parseLineFriendRows_(readDisplayRows_(sheet));
+  var existingById = {};
+  for (var i = 0; i < existingList.length; i++) {
+    if (existingList[i].lineUserId) {
+      existingById[existingList[i].lineUserId] = existingList[i];
+    }
+  }
+
+  var followerIds = [];
+  var nextToken = '';
+  var pageCount = 0;
+  var MAX_PAGES = 50;
+
+  while (pageCount < MAX_PAGES) {
+    pageCount += 1;
+    var url = 'https://api.line.me/v2/bot/followers/ids?limit=1000';
+    if (nextToken) {
+      url += '&start=' + encodeURIComponent(nextToken);
+    }
+    var resp = UrlFetchApp.fetch(url, {
+      method: 'get',
+      headers: { Authorization: 'Bearer ' + token },
+      muteHttpExceptions: true,
+    });
+    var code = resp.getResponseCode();
+    if (code === 403) {
+      // シート自体は確実に作成しておく
+      if (sheet.getLastRow() === 0) {
+        writeAllRows_(sheet, [HEADERS.LINE_FRIEND]);
+      }
+      return {
+        ok: false,
+        status: 403,
+        requiresVerifiedAccount: true,
+        existingCount: existingList.length,
+        error:
+          'LINE APIの一括友だち取得は「認証済アカウント」または「プレミアムアカウント」限定の機能です（403）。未認証アカウントの場合は、マスタの「LINE」シートを作成済みのため、友だち追加やメッセージ受信時に自動で「表示名」と「LINE_USER_ID」が書き込まれます。',
+      };
+    }
+    if (code < 200 || code >= 300) {
+      return {
+        ok: false,
+        status: code,
+        error: 'LINE友だち一覧の取得に失敗しました (HTTP ' + code + ')',
+      };
+    }
+    var body = JSON.parse(resp.getContentText() || '{}');
+    var ids = Array.isArray(body.userIds) ? body.userIds : [];
+    for (var j = 0; j < ids.length; j++) {
+      if (isValidLineUserId_(ids[j])) {
+        followerIds.push(ids[j]);
+      }
+    }
+    if (body.next) {
+      nextToken = String(body.next);
+    } else {
+      break;
+    }
+  }
+
+  var mergedById = {};
+  var orderedIds = [];
+
+  for (var k = 0; k < followerIds.length; k++) {
+    var uid = followerIds[k];
+    if (mergedById[uid]) continue;
+    var prev = existingById[uid];
+    var prof = fetchLineProfile_(uid, token);
+    var disp = (prof && prof.displayName) || (prev && prev.displayName) || '';
+    mergedById[uid] = {
+      displayName: disp,
+      lineId: (prev && prev.lineId) || '',
+      lineUserId: uid,
+    };
+    orderedIds.push(uid);
+  }
+
+  // 既存シートにのみ存在するレコードも保持（手動入力したLINE IDを失わない）
+  for (var m = 0; m < existingList.length; m++) {
+    var ex = existingList[m];
+    if (ex.lineUserId && !mergedById[ex.lineUserId]) {
+      mergedById[ex.lineUserId] = ex;
+      orderedIds.push(ex.lineUserId);
+    }
+  }
+
+  var finalList = orderedIds.map(function (id) {
+    return mergedById[id];
+  });
+  var addedCount = 0;
+  for (var n = 0; n < finalList.length; n++) {
+    if (!existingById[finalList[n].lineUserId]) addedCount += 1;
+  }
+
+  writeAllRows_(sheet, [HEADERS.LINE_FRIEND].concat(finalList.map(lineFriendToRow_)));
+  writeLog(
+    actor,
+    'LINE連携',
+    '友だち一覧同期',
+    '取得: ' + followerIds.length + '件 / 新規: ' + addedCount + '件 / 合計: ' + finalList.length + '件',
+  );
+
+  return {
+    ok: true,
+    fetchedCount: followerIds.length,
+    addedCount: addedCount,
+    totalCount: finalList.length,
+    lineFriends: finalList,
+  };
+}
+
 function handleLineWebhook_(payload) {
   var events = payload.events || [];
+  var token = PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_ACCESS_TOKEN');
+
   events.forEach(function (ev) {
-    if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text') return;
-    var userId = ev.source && ev.source.userId ? ev.source.userId : '';
+    if (!ev) return;
+    var userId = ev.source && ev.source.userId ? String(ev.source.userId).trim() : '';
+    var profileDisplayName = '';
+
+    // 友だち追加・メッセージ受信時にマスタ「LINE」シートへ自動記録
+    if ((ev.type === 'follow' || ev.type === 'message') && isValidLineUserId_(userId)) {
+      var profile = fetchLineProfile_(userId, token);
+      profileDisplayName = profile ? profile.displayName : '';
+      try {
+        upsertLineFriendToMaster_(userId, profileDisplayName);
+      } catch (upErr) {
+        Logger.log('upsertLineFriendToMaster_ skipped: ' + upErr);
+      }
+    }
+
+    if (ev.type !== 'message' || !ev.message) return;
+
+    // 会員名簿の LINE_USER_ID と一致する会員がいれば「連絡一覧」に受信記録を自動追加
+    if (isValidLineUserId_(userId)) {
+      try {
+        var matchedMembers = findMembersByLineUserId_(userId);
+        if (matchedMembers.length > 0) {
+          recordIncomingLineMessageToContacts_(matchedMembers, ev, profileDisplayName);
+        }
+      } catch (recErr) {
+        Logger.log('recordIncomingLineMessageToContacts_ skipped: ' + recErr);
+      }
+    }
+
+    // 指定テキストに完全一致した場合のみ自動返信
+    if (ev.message.type !== 'text') return;
     var text = String(ev.message.text || '').trim();
     var replyToken = ev.replyToken;
+    if (!text || !replyToken) return;
 
-    var member = findMemberByLineId_(userId);
-    if (!member) {
-      replyLine_(replyToken, 'アトリエさんαです。LINE IDが会員名簿に未連携です。スタッフへお名前と会員番号をお伝えください。');
-      return;
+    if (Object.prototype.hasOwnProperty.call(LINE_EXACT_REPLIES_, text)) {
+      replyLine_(replyToken, LINE_EXACT_REPLIES_[text]);
     }
-
-    if (text.indexOf('チケット') >= 0 || text.indexOf('残高') >= 0) {
-      var summary = getTicketSummaryForMember_(member.memberNo);
-      replyLine_(replyToken, member.childName + 'さまのチケット残高\\n' + summary);
-      return;
-    }
-
-    if (text.indexOf('空席') >= 0 || text.indexOf('スケジュール') >= 0 || text.indexOf('予約表') >= 0 || text.indexOf('予約帳') >= 0 || text.indexOf('予定') >= 0) {
-      var seats = getUpcomingAvailabilityText_();
-      var summary2 = getTicketSummaryForMember_(member.memberNo);
-      replyLine_(replyToken, '【空席状況】\\n' + seats + '\\n\\n【チケット残高】\\n' + summary2 + '\\n\\nご予約は「予約 YYYY-MM-DD」と送信してください。');
-      return;
-    }
-
-    var reserveMatch = text.match(/予約\\s*(\\d{4}-\\d{2}-\\d{2})/);
-    if (reserveMatch) {
-      var msg = processLineReservation_(member, reserveMatch[1]);
-      replyLine_(replyToken, msg);
-      return;
-    }
-
-    replyLine_(replyToken, '「空席確認」「チケット残高」「予約 YYYY-MM-DD」のいずれかを送信してください。');
   });
 }
 
@@ -4828,7 +6290,7 @@ function findMemberByLineId_(lineId) {
   var headers = rows[0] || [];
   for (var i = 1; i < rows.length; i++) {
     var m = rowToMember_(rows[i], i - 1, headers);
-    if (m.lineId === lineId) {
+    if (m.lineId === lineId || m.lineUserId === lineId) {
       return { memberNo: m.memberNo, childName: m.childName };
     }
   }
@@ -4854,21 +6316,21 @@ function getTicketSummaryForMember_(memberNo) {
 
 function getUpcomingAvailabilityText_() {
   var ss = SpreadsheetApp.openById(CONFIG.BOOKING_SPREADSHEET_ID);
-  var sheet = findSheetByAliases_(ss, BOOKING_SHEET_NAME, BOOKING_SHEET_LEGACY_NAMES);
+  var sheet = findRoleSheet_(ss, 'schedule') || findSheetByAliases_(ss, BOOKING_SHEET_NAME, BOOKING_SHEET_LEGACY_NAMES);
   var rows = readDisplayRows_(sheet);
+  var headerRow = rows[0] || HEADERS.SCHEDULE;
   var today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
   var lines = [];
   for (var i = 1; i < rows.length; i++) {
-    var dateStr = String(rows[i][1] || '');
-    if (!dateStr || dateStr < today) continue;
-    var time = String(rows[i][2] || '');
-    var cap = Number(rows[i][3] || 0);
-    var waitCap = Number(rows[i][4] || 0);
-    var participants = splitMulti_(rows[i][5]);
-    var waitlist = splitMulti_(rows[i][6]);
-    var free = Math.max(0, cap - participants.length);
-    var status = free > 0 ? '空席 ' + free + '名' : 'キャンセル待ち(残' + Math.max(0, waitCap - waitlist.length) + '名)';
-    lines.push(dateStr + ' ' + time + ' : ' + status);
+    if (!rows[i].some(Boolean)) continue;
+    var s = rowToSchedule_(rows[i], i - 1, headerRow);
+    if (s.deleted || !s.date || s.date < today) continue;
+    var free = Math.max(0, Number(s.capacity || 0) - s.participants.length);
+    var status =
+      free > 0
+        ? '空席 ' + free + '名'
+        : 'キャンセル待ち(残' + Math.max(0, Number(s.waitlistCapacity || 0) - s.waitlist.length) + '名)';
+    lines.push(s.date + ' ' + s.time + ' : ' + status);
     if (lines.length >= 8) break;
   }
   return lines.length > 0 ? lines.join('\\n') : '現在予定されている開催はありません。';
@@ -4878,18 +6340,20 @@ function processLineReservation_(member, targetDate) {
   var bookingSs = SpreadsheetApp.openById(CONFIG.BOOKING_SPREADSHEET_ID);
   var schedSheet = resolveBookingSheet_(bookingSs);
   var sRows = readDisplayRows_(schedSheet);
+  var headerRow = sRows[0] || HEADERS.SCHEDULE;
   for (var i = 1; i < sRows.length; i++) {
-    if (String(sRows[i][1]) !== targetDate) continue;
-    var scheduleId = String(sRows[i][0] || 'SCH-' + i);
+    if (!sRows[i].some(Boolean)) continue;
+    var s = rowToSchedule_(sRows[i], i - 1, headerRow);
+    if (s.deleted || s.date !== targetDate) continue;
     var res = apiReserveSchedule_({
-      scheduleId: scheduleId,
+      scheduleId: s.scheduleId,
       memberNo: member.memberNo,
       childName: member.childName,
       actor: 'LINE',
     });
     if (!res.ok) return res.error || '予約できませんでした。';
     if (res.outcome === 'confirmed') {
-      return member.childName + 'さま、' + targetDate + ' (' + sRows[i][2] + ') のご予約が完了しました！';
+      return member.childName + 'さま、' + targetDate + ' (' + s.time + ') のご予約が完了しました！';
     }
     return member.childName + 'さま、' + targetDate + ' は満席のため【キャンセル待ち】で受付いたしました。空きが出次第ご連絡いたします。';
   }
@@ -4898,7 +6362,14 @@ function processLineReservation_(member, targetDate) {
 
 function replyLine_(replyToken, text) {
   var token = PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_ACCESS_TOKEN');
-  if (!token || !replyToken) return;
+  if (
+    !token ||
+    !replyToken ||
+    replyToken === '00000000000000000000000000000000' ||
+    replyToken === 'ffffffffffffffffffffffffffffffff'
+  ) {
+    return;
+  }
   UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', {
     method: 'post',
     contentType: 'application/json',
@@ -4911,12 +6382,76 @@ function replyLine_(replyToken, text) {
   });
 }
 
+function pushLineMessage_(lineUserId, text) {
+  var token = PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_ACCESS_TOKEN');
+  if (!token) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'スクリプトプロパティに LINE_CHANNEL_ACCESS_TOKEN が未設定のためLINE送信できません',
+    };
+  }
+  var cleanUserId = String(lineUserId || '').trim();
+  if (!isValidLineUserId_(cleanUserId)) {
+    return {
+      ok: false,
+      status: 400,
+      error: '送信先の LINE_USER_ID が不正です（Uから始まるIDを確認してください）',
+    };
+  }
+  var cleanText = String(text || '').trim().slice(0, 4000);
+  if (!cleanText) {
+    return { ok: false, status: 400, error: '送信するメッセージ本文を入力してください' };
+  }
+  try {
+    var resp = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + token },
+      payload: JSON.stringify({
+        to: cleanUserId,
+        messages: [{ type: 'text', text: cleanText }],
+      }),
+      muteHttpExceptions: true,
+    });
+    var code = resp.getResponseCode();
+    if (code >= 200 && code < 300) {
+      return { ok: true };
+    }
+    if (code === 429) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'LINE公式アカウントの月間メッセージ送信上限に達したため送信できませんでした（HTTP 429）',
+      };
+    }
+    if (code === 401 || code === 403) {
+      return {
+        ok: false,
+        status: code,
+        error: 'LINEチャネルアクセストークンの認証に失敗しました（HTTP ' + code + '）',
+      };
+    }
+    return {
+      ok: false,
+      status: code,
+      error: 'LINEメッセージの送信に失敗しました（HTTP ' + code + '）。友だち登録やLINE_USER_IDを確認してください。',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: 'LINE送信中に通信エラーが発生しました: ' + String(err && err.message ? err.message : err),
+    };
+  }
+}
+
 function writeLog(actor, category, action, detail) {
   try {
     var ss = SpreadsheetApp.openById(CONFIG.LOG_SPREADSHEET_ID);
-    var sheet = ensureSheet_(ss, '操作変更履歴', HEADERS.LOG, true);
+    var sheet = resolveLogSheet_(ss);
     var ts = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
-    sheet.appendRow([ts, actor, category, action, detail]);
+    appendCanonicalRow_(sheet, HEADERS.LOG, [ts, actor, category, action, detail]);
   } catch (err) {
     Logger.log('Log error: ' + err);
   }

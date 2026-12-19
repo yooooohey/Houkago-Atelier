@@ -1,6 +1,6 @@
 export const APP_NAME = 'アトリエさんα';
 // アプリ変更ごとに 0.1 刻みで更新
-export const BASE_VERSION = 2.4;
+export const BASE_VERSION = 3.9;
 export const VERSION_STEP = 0.1;
 
 export type ThemeMode = 'light' | 'dark';
@@ -12,7 +12,7 @@ export type NavTab =
   | 'schedule'
   | 'records'
   | 'payments'
-  | 'tickets'
+  | 'contacts'
   | 'staff'
   | 'logs';
 
@@ -51,6 +51,7 @@ export type SoftDeleteEntity =
   | 'payment'
   | 'ticket'
   | 'attendance'
+  | 'contact'
   | 'staff'
   | 'school'
   | 'ticketMaster'
@@ -174,6 +175,8 @@ export interface MemberProfile {
   initialFeePaidDate: string;
   insuranceRegisteredDate: string;
   lineId: string;
+  lineDisplayName: string;
+  lineUserId: string;
   soloAttendance: boolean;
   insuranceNotes: string;
   staffMemo: string;
@@ -188,6 +191,7 @@ export interface MemberNoCascadeSummary {
   payments: number;
   tickets: number;
   attendances: number;
+  contacts?: number;
   staff: number;
   otherSheets: number;
 }
@@ -227,6 +231,27 @@ export interface AttendanceRecord {
   deleted?: boolean;
 }
 
+export type ContactMethod = 'LINE' | '電話' | '対面' | 'Instagram' | 'メール' | 'アプリ';
+
+export const CONTACT_METHODS: ContactMethod[] = ['LINE', '電話', '対面', 'Instagram', 'メール', 'アプリ'];
+
+export type ContactDirection = '受信' | '発信';
+
+export const CONTACT_DIRECTIONS: ContactDirection[] = ['受信', '発信'];
+
+export interface ContactRecord {
+  contactId: string;
+  memberNo: string;
+  contactDateTime: string; // YYYY-MM-DD HH:mm
+  method: ContactMethod | (string & {});
+  direction: ContactDirection; // 受発信
+  senderName: string; // 会話の相手
+  staffName: string; // 対応スタッフ
+  content: string; // 内容
+  memo: string; // メモ
+  deleted?: boolean;
+}
+
 export interface StaffMember {
   staffId: string;
   role: StaffRole;
@@ -247,7 +272,6 @@ export interface ScheduleSession {
   participants: string[];
   waitlist: string[];
   staffNames: string[];
-  mediaFileIds: string[];
   announcementText?: string;
   announcementUrl?: string;
   memo: string;
@@ -283,8 +307,15 @@ export interface DriveMediaItem {
   modifiedTime: string;
   size?: string;
   folder: 'profile' | 'session' | 'staff';
+  folderPath?: string;
   isVideo: boolean;
   tags?: string[];
+}
+
+export interface LineFriendRecord {
+  displayName: string;
+  lineId: string;
+  lineUserId: string;
 }
 
 export interface WorkspaceSnapshot {
@@ -292,9 +323,11 @@ export interface WorkspaceSnapshot {
   payments: PaymentRecord[];
   tickets: TicketRecord[];
   attendances: AttendanceRecord[];
+  contacts: ContactRecord[];
   staff: StaffMember[];
   schools: SchoolRecord[];
   ticketMasters: TicketMasterRecord[];
+  lineFriends?: LineFriendRecord[];
   schedules: ScheduleSession[];
   sessionRecords: SessionRecord[];
   logs: ActivityLog[];

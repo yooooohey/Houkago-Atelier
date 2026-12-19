@@ -134,7 +134,6 @@ const emptySchedule = (dateOverride?: string): ScheduleSession => ({
   participants: [],
   waitlist: [],
   staffNames: [],
-  mediaFileIds: [],
   announcementText: '',
   announcementUrl: '',
   memo: '',
@@ -257,19 +256,14 @@ async function prepareMediaFileForUpload(
   };
 }
 
-const emptySessionRecord = (
-  source?: ScheduleSession,
-  excludedMediaIds?: Set<string>,
-): SessionRecord => ({
+const emptySessionRecord = (source?: ScheduleSession): SessionRecord => ({
   recordId: '',
   scheduleId: source?.scheduleId || '',
   date: source?.date || getTodayYmd(),
   time: source?.time || `${DEFAULT_START_TIME}-${DEFAULT_END_TIME}`,
   participants: source ? [...source.participants] : [],
   staffNames: source ? [...source.staffNames] : [],
-  mediaFileIds: source
-    ? source.mediaFileIds.filter((fid) => !excludedMediaIds?.has(fid))
-    : [],
+  mediaFileIds: [],
   memo: source?.memo || '',
   deleted: false,
 });
@@ -473,19 +467,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
       }
     }
     return map;
-  }, [sessionRecords]);
-
-  // All media IDs currently used in any active (non-deleted) session record
-  const usedMediaInAllRecords = useMemo(() => {
-    const set = new Set<string>();
-    for (const rec of sessionRecords) {
-      if (rec.deleted) continue;
-      for (const fid of rec.mediaFileIds || []) {
-        const clean = String(fid || '').trim();
-        if (clean) set.add(clean);
-      }
-    }
-    return set;
   }, [sessionRecords]);
 
   // Media IDs used in OTHER active session records (excluding the record currently being edited)
@@ -1080,7 +1061,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
             time: `${parsed.start}-${parsed.end}`,
             participants: [...source.participants],
             staffNames: [...source.staffNames],
-            mediaFileIds: source.mediaFileIds.filter((fid) => !usedInOtherRecordsMediaIds.has(fid)),
             memo: source.memo || '',
           }
         : prev,
@@ -1249,10 +1229,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
           <h1 className="text-xl font-bold tracking-tight text-[#3A2930] dark:text-[#F7EDF0]">
             {viewMode === 'records'
               ? isStaffView
-                ? '開室録'
+                ? '開室一覧'
                 : '参加記録'
               : isStaffView
-                ? '予約帳'
+                ? '予約一覧'
                 : '予約'}
           </h1>
         </div>
@@ -1298,14 +1278,12 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                 <button
                   type="button"
                   onClick={() => openEditor(emptySchedule(selectedCalendarDate || undefined))}
-                  title="開催を追加"
-                  aria-label="開催を追加"
-                  className="relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] text-white transition-colors"
+                  title="新しい予定"
+                  aria-label="新しい予定"
+                  className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded px-3 text-xs font-semibold whitespace-nowrap bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] text-white transition-colors"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span className="pointer-events-none absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                    開催を追加
-                  </span>
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>新しい予定</span>
                 </button>
               )}
             </>
@@ -1384,20 +1362,18 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                       : activeSchedulesDesc.find(
                           (s) => !activeRecordsByScheduleId.has(s.scheduleId),
                         );
-                    const draft = emptySessionRecord(matchedUnrecorded, usedMediaInAllRecords);
+                    const draft = emptySessionRecord(matchedUnrecorded);
                     if (targetDate && !matchedUnrecorded) {
                       draft.date = targetDate;
                     }
                     openRecordEditor(draft);
                   }}
-                  title="開室録を追加"
-                  aria-label="開室録を追加"
-                  className="relative group min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] text-white transition-colors"
+                  title="記録をつける"
+                  aria-label="記録をつける"
+                  className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded px-3 text-xs font-semibold whitespace-nowrap bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] text-white transition-colors"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span className="pointer-events-none absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-30 whitespace-nowrap rounded bg-[#3A2930] dark:bg-[#F7EDF0] px-2 py-1 text-[11px] font-medium text-white dark:text-[#261D21] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow-sm">
-                    開室録を追加
-                  </span>
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>記録をつける</span>
                 </button>
               )}
             </>
@@ -1863,30 +1839,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                         {session.memo}
                       </p>
                     )}
-
-                    {session.mediaFileIds.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {session.mediaFileIds.slice(0, 4).map((fid) => (
-                          <button
-                            key={fid}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openMediaLightbox(session.mediaFileIds, fid, session.participants);
-                            }}
-                            className="rounded overflow-hidden border border-[#F1D6DF] dark:border-[#44343C] focus:outline-none focus:ring-2 focus:ring-[#D45D79]"
-                            aria-label="メディアを拡大表示"
-                          >
-                            <DriveMedia
-                              fileId={fid}
-                              alt="開催の様子"
-                              isVideo={mediaById.get(fid)?.isVideo}
-                              className="w-12 h-12"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
 
                   {/* Right Actions */}
@@ -2113,7 +2065,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F7E5EC] dark:border-[#382B31] bg-[#FFF7F9] dark:bg-[#20181C] px-3 py-2 text-xs">
                   <span className="font-semibold text-[#3A2930] dark:text-[#F7EDF0]">
                     {formatDateMdW(selectedRecordCalendarDate)} の
-                    {isStaffView ? '開室録' : '参加記録'}（{displayedSessionRecords.length}件）
+                    {isStaffView ? '開室一覧' : '参加記録'}（{displayedSessionRecords.length}件）
                   </span>
                   <div className="flex items-center gap-2">
                     {isStaffView && (
@@ -2125,10 +2077,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                               toYmdKey(s.date) === selectedRecordCalendarDate &&
                               !activeRecordsByScheduleId.has(s.scheduleId),
                           );
-                          const draft = emptySessionRecord(
-                            matchedUnrecorded,
-                            usedMediaInAllRecords,
-                          );
+                          const draft = emptySessionRecord(matchedUnrecorded);
                           if (!matchedUnrecorded) {
                             draft.date = selectedRecordCalendarDate;
                           }
@@ -2165,16 +2114,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               <div className="rounded-md border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#261D21] p-6 text-center">
                 <p className="text-sm font-semibold text-[#3A2930] dark:text-[#F7EDF0]">
                   {selectedRecordCalendarDate
-                    ? `${formatDateMdW(selectedRecordCalendarDate)} の${isStaffView ? '開室録' : '参加記録'}はありません`
+                    ? `${formatDateMdW(selectedRecordCalendarDate)} の${isStaffView ? '開室記録' : '参加記録'}はありません`
                     : isStaffView
-                      ? '開室録がまだ登録されていません'
+                      ? '開室一覧にまだ記録が登録されていません'
                       : '参加記録がまだありません'}
                 </p>
                 <p className="mt-1 text-xs text-[#8C727D] dark:text-[#A48E96]">
                   {selectedRecordCalendarDate
                     ? '「すべて表示」を押すと全日程の記録一覧に戻ります。'
                     : isStaffView
-                      ? '右上の「+」ボタンまたは各予約の「開室録」ボタンから実績を登録できます。'
+                      ? '右上の「記録をつける」ボタンまたは各予約の記録ボタンから実績を登録できます。'
                       : 'ご家族が参加した回の記録が登録されると、こちらで写真やメモをご覧いただけます。'}
                 </p>
               </div>
@@ -2448,7 +2397,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                             openRecordEditor(
                               existingRec
                                 ? {...existingRec}
-                                : emptySessionRecord(detailSchedule, usedMediaInAllRecords),
+                                : emptySessionRecord(detailSchedule),
                             );
                           }}
                           title={hasLinkedRecord ? '開室録を編集' : '開室録'}
@@ -2608,38 +2557,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     <p className="text-[#3A2930] dark:text-[#EFE1E6] whitespace-pre-line leading-relaxed">
                       {detailSchedule.memo}
                     </p>
-                  </div>
-                )}
-
-                {detailSchedule.mediaFileIds.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-[#8C727D] dark:text-[#A48E96]">
-                      メディア（{detailSchedule.mediaFileIds.length}件）
-                    </div>
-                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                      {detailSchedule.mediaFileIds.map((fid) => (
-                        <button
-                          key={fid}
-                          type="button"
-                          onClick={() =>
-                            openMediaLightbox(
-                              detailSchedule.mediaFileIds,
-                              fid,
-                              detailSchedule.participants,
-                            )
-                          }
-                          className="aspect-square rounded overflow-hidden border border-[#F1D6DF] dark:border-[#44343C] focus:outline-none focus:ring-2 focus:ring-[#D45D79]"
-                          aria-label="メディアを拡大表示"
-                        >
-                          <DriveMedia
-                            fileId={fid}
-                            alt="開催の様子"
-                            isVideo={mediaById.get(fid)?.isVideo}
-                            className="w-full h-full"
-                          />
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 )}
 
@@ -3087,7 +3004,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                   <div className="max-h-40 overflow-y-auto p-2">
                     {activeMembers.length === 0 ? (
                       <p className="p-2 text-center text-xs text-[#8C727D]">
-                        会員名簿に会員が登録されると一覧から選択できます
+                        会員一覧に会員が登録されると一覧から選択できます
                       </p>
                     ) : filteredParticipantMembers.length === 0 ? (
                       <p className="p-2 text-center text-xs text-[#8C727D]">
@@ -3190,7 +3107,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                   <div className="max-h-40 overflow-y-auto p-2">
                     {activeMembers.length === 0 ? (
                       <p className="p-2 text-center text-xs text-[#8C727D]">
-                        会員名簿に会員が登録されると一覧から選択できます
+                        会員一覧に会員が登録されると一覧から選択できます
                       </p>
                     ) : filteredWaitlistMembers.length === 0 ? (
                       <p className="p-2 text-center text-xs text-[#8C727D]">
@@ -3287,50 +3204,6 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                           <span>
                             {st.name}（{st.role}）
                           </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              {/* Multiple Media Attachment from Drive 開催の様子 */}
-              <div>
-                <label className="block text-xs font-medium text-[#6E5660] dark:text-[#CBB6BE]">
-                  開催の様子メディア（Googleドライブから複数選択）
-                </label>
-                <div className="mt-1.5 grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-28 overflow-y-auto p-0.5">
-                  {sessionMedia.length === 0 ? (
-                    <p className="col-span-full text-xs text-[#8C727D]">
-                      「開室録」編集画面から写真・動画をアップロードすると紐づけできます
-                    </p>
-                  ) : (
-                    sessionMedia.map((media) => {
-                      const selected = editing.mediaFileIds.includes(media.id);
-                      return (
-                        <button
-                          key={media.id}
-                          type="button"
-                          onClick={() =>
-                            setEditing({
-                              ...editing,
-                              mediaFileIds: selected
-                                ? editing.mediaFileIds.filter((id) => id !== media.id)
-                                : [...editing.mediaFileIds, media.id],
-                            })
-                          }
-                          className={`relative rounded overflow-hidden border-2 aspect-square ${
-                            selected
-                              ? 'border-[#D45D79] dark:border-[#F29EB2]'
-                              : 'border-transparent'
-                          }`}
-                        >
-                          <DriveMedia
-                            fileId={media.id}
-                            alt={media.name}
-                            isVideo={media.isVideo}
-                            className="w-full h-full"
-                          />
                         </button>
                       );
                     })
@@ -3472,7 +3345,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
               {!editingRecord.recordId && activeSchedulesDesc.length > 0 && (
                 <div className="rounded border border-[#F1D6DF] dark:border-[#44343C] bg-[#FFFFFF] dark:bg-[#1E161A] p-2.5 space-y-1">
                   <label className="block text-xs font-semibold text-[#9E3651] dark:text-[#F29EB2]">
-                    予約帳から初期値をコピー
+                    予約一覧から初期値をコピー
                   </label>
                   <select
                     value={editingRecord.scheduleId || ''}
@@ -3630,7 +3503,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                   <div className="max-h-40 overflow-y-auto p-2">
                     {activeMembers.length === 0 ? (
                       <p className="p-2 text-center text-xs text-[#8C727D]">
-                        会員名簿に会員が登録されると一覧から選択できます
+                        会員一覧に会員が登録されると一覧から選択できます
                       </p>
                     ) : filteredRecordParticipantMembers.length === 0 ? (
                       <p className="p-2 text-center text-xs text-[#8C727D]">
@@ -4240,14 +4113,34 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                   </span>
                 )}
               </span>
-              {mediaPickerDraftIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setMediaPickerDraftIds([])}
-                  className="text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] underline underline-offset-2"
-                >
-                  選択をすべて解除
-                </button>
+              {availableMediaForRecord.length > 0 && (
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    disabled={availableMediaForRecord.every((m) =>
+                      mediaPickerDraftIds.includes(m.id),
+                    )}
+                    onClick={() => {
+                      const existingSet = new Set(mediaPickerDraftIds);
+                      const remaining = availableMediaForRecord
+                        .map((m) => m.id)
+                        .filter((id) => !existingSet.has(id));
+                      setMediaPickerDraftIds([...mediaPickerDraftIds, ...remaining]);
+                    }}
+                    className="text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] underline underline-offset-2 disabled:opacity-40 disabled:no-underline"
+                  >
+                    全選択
+                  </button>
+                  {mediaPickerDraftIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMediaPickerDraftIds([])}
+                      className="text-xs font-semibold text-[#B94462] dark:text-[#F29EB2] underline underline-offset-2"
+                    >
+                      選択をすべて解除
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -4306,6 +4199,11 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                           <span className="block text-[10px] text-[#6E5660] dark:text-[#CBB6BE] truncate">
                             {media.name}
                           </span>
+                          {media.folderPath && (
+                            <span className="block text-[9px] text-[#8C727D] dark:text-[#A48E96] truncate">
+                              {media.folderPath}
+                            </span>
+                          )}
                           {mediaTags.length > 0 && (
                             <div className="flex flex-wrap gap-0.5">
                               {mediaTags.slice(0, 2).map((t) => (

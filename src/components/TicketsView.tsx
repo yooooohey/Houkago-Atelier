@@ -1267,8 +1267,8 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
 
               <button
                 type="button"
-                title="新規登録"
-                aria-label="新規登録"
+                title="入金"
+                aria-label="入金"
                 onClick={() =>
                   setEditingPayment({
                     recordId: '',
@@ -1284,7 +1284,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                 className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded bg-[#D45D79] hover:bg-[#BF4A66] dark:bg-[#C85A75] dark:hover:bg-[#D46B85] px-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
               >
                 <Plus className="w-4 h-4 shrink-0" />
-                <span>新規登録</span>
+                <span>入金</span>
               </button>
             </div>
           </div>

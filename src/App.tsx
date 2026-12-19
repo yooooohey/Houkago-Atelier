@@ -6,10 +6,10 @@ import {
   ChevronRight,
   ClipboardList,
   Code2,
+  MessageCircle,
   RefreshCw,
   Settings2,
   ShieldCheck,
-  Ticket,
   User as UserIcon,
   UserCheck,
   Users,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {AuthGate} from './components/AuthGate';
 import {ConfirmModal} from './components/ConfirmModal';
+import {ContactsView} from './components/ContactsView';
 import {LogsView} from './components/LogsView';
 import {MembersView} from './components/MembersView';
 import {OfflineIndicator} from './components/OfflineIndicator';
@@ -79,9 +80,11 @@ const EMPTY_SNAPSHOT: WorkspaceSnapshot = {
   payments: [],
   tickets: [],
   attendances: [],
+  contacts: [],
   staff: [],
   schools: [],
   ticketMasters: [],
+  lineFriends: [],
   schedules: [],
   sessionRecords: [],
   logs: [],
@@ -140,6 +143,7 @@ export default function App() {
           return {
             ...EMPTY_SNAPSHOT,
             ...parsed,
+            contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
             ticketMasters: Array.isArray(parsed.ticketMasters) ? parsed.ticketMasters : [],
             sessionRecords: Array.isArray(parsed.sessionRecords) ? parsed.sessionRecords : [],
           };
@@ -324,9 +328,16 @@ export default function App() {
           fetchWorkspaceSnapshot(force),
           fetchCalendarEvents(force).catch(() => ({events: [], warning: undefined})),
         ]);
-        setSnapshot(snap);
+        const normalizedSnap: WorkspaceSnapshot = {
+          ...EMPTY_SNAPSHOT,
+          ...snap,
+          contacts: Array.isArray(snap.contacts) ? snap.contacts : [],
+          ticketMasters: Array.isArray(snap.ticketMasters) ? snap.ticketMasters : [],
+          sessionRecords: Array.isArray(snap.sessionRecords) ? snap.sessionRecords : [],
+        };
+        setSnapshot(normalizedSnap);
         try {
-          localStorage.setItem(STORAGE_SNAPSHOT_CACHE_KEY, JSON.stringify(snap));
+          localStorage.setItem(STORAGE_SNAPSHOT_CACHE_KEY, JSON.stringify(normalizedSnap));
         } catch {
           // Ignore storage quota errors
         }
@@ -518,22 +529,24 @@ export default function App() {
     return snapshot.attendances.filter((a) => !a.deleted && matchesMemberModeMember(a.memberNo));
   }, [snapshot.attendances, matchesMemberModeMember]);
 
+  const memberModeContacts = useMemo(() => {
+    return (snapshot.contacts || [])
+      .filter((c) => !c.deleted && matchesMemberModeMember(c.memberNo))
+      .map((c) => ({...c, memo: ''}));
+  }, [snapshot.contacts, matchesMemberModeMember]);
+
   const memberModeSchedules = useMemo(() => {
     return snapshot.schedules
       .filter((sc) => !sc.deleted)
-      .map((sc) => {
-        const familyJoined = sc.participants.some((p) => matchesMemberModeFamilyName(p));
-        return {
-          ...sc,
-          participants: sc.participants.map((p) =>
-            matchesMemberModeFamilyName(p) ? p : '予約済',
-          ),
-          waitlist: sc.waitlist.map((w) =>
-            matchesMemberModeFamilyName(w) ? w : '待機中',
-          ),
-          mediaFileIds: familyJoined ? sc.mediaFileIds : [],
-        };
-      });
+      .map((sc) => ({
+        ...sc,
+        participants: sc.participants.map((p) =>
+          matchesMemberModeFamilyName(p) ? p : '予約済',
+        ),
+        waitlist: sc.waitlist.map((w) =>
+          matchesMemberModeFamilyName(w) ? w : '待機中',
+        ),
+      }));
   }, [snapshot.schedules, matchesMemberModeFamilyName]);
 
   const memberModeSessionRecords = useMemo(() => {
@@ -568,17 +581,17 @@ export default function App() {
   const navItems = useMemo(() => {
     if (role === 'developer' || role === 'staff') {
       return [
-        {id: 'members' as NavTab, label: '会員名簿', icon: Users},
+        {id: 'members' as NavTab, label: '会員一覧', icon: Users},
+        {id: 'contacts' as NavTab, label: '連絡一覧', icon: MessageCircle},
         {id: 'payments' as NavTab, label: '入金一覧', icon: Wallet},
-        {id: 'tickets' as NavTab, label: '券売一覧', icon: Ticket},
-        {id: 'schedule' as NavTab, label: '予約帳', icon: CalendarDays},
-        {id: 'records' as NavTab, label: '開室録', icon: ClipboardList},
+        {id: 'schedule' as NavTab, label: '予約一覧', icon: CalendarDays},
+        {id: 'records' as NavTab, label: '開室一覧', icon: ClipboardList},
       ];
     }
     return [
       {id: 'members' as NavTab, label: 'プロフィール', icon: Users},
+      {id: 'contacts' as NavTab, label: '連絡帳', icon: MessageCircle},
       {id: 'payments' as NavTab, label: '入金履歴', icon: Wallet},
-      {id: 'tickets' as NavTab, label: 'チケット履歴', icon: Ticket},
       {id: 'schedule' as NavTab, label: '予約', icon: CalendarDays},
       {id: 'records' as NavTab, label: '参加記録', icon: ClipboardList},
     ];
@@ -967,6 +980,7 @@ export default function App() {
                 attendances={role === 'member' ? memberModeAttendances : snapshot.attendances}
                 schools={snapshot.schools}
                 ticketMasters={snapshot.ticketMasters || []}
+                lineFriends={role === 'member' ? [] : snapshot.lineFriends || []}
                 selectedMemberNo={selectedMemberNo}
                 onSelectMemberNo={handleSelectMemberNo}
                 onRefresh={() => loadWorkspaceData(true)}
@@ -975,9 +989,9 @@ export default function App() {
               />
             )}
 
-            {(currentTab === 'payments' || currentTab === 'tickets') && (
+            {currentTab === 'payments' && (
               <TicketsView
-                viewMode={currentTab === 'payments' ? 'payments' : 'tickets'}
+                viewMode="payments"
                 role={role}
                 isDeveloper={isDeveloper}
                 actorName={actorName}
@@ -988,6 +1002,22 @@ export default function App() {
                 selectedMemberNo={selectedMemberNo}
                 onSelectMemberNo={handleSelectMemberNo}
                 gasConfigured={deviceStatus.configuredSecrets.gasWebApp}
+                onRefresh={() => loadWorkspaceData(true)}
+                requestConfirm={setConfirmReq}
+                onNotify={notify}
+              />
+            )}
+
+            {currentTab === 'contacts' && (
+              <ContactsView
+                role={role}
+                isDeveloper={isDeveloper}
+                actorName={actorName}
+                members={role === 'member' ? memberModeMembers : snapshot.members}
+                contacts={role === 'member' ? memberModeContacts : snapshot.contacts || []}
+                staff={snapshot.staff}
+                selectedMemberNo={selectedMemberNo}
+                onSelectMemberNo={handleSelectMemberNo}
                 onRefresh={() => loadWorkspaceData(true)}
                 requestConfirm={setConfirmReq}
                 onNotify={notify}
@@ -1138,6 +1168,7 @@ export default function App() {
         autoOpenGasModal={autoOpenGasModal}
         onGasModalOpened={() => setAutoOpenGasModal(false)}
         onOpenAdminModal={(target) => setAdminModal(target)}
+        onRefreshWorkspace={() => loadWorkspaceData(true)}
         onNotify={notify}
       />
 
